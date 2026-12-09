@@ -92,7 +92,7 @@ export function onDecision(p: LearningProfile, d: DecisionRecord, now: number, r
   p.handClock = (p.handClock ?? 0) + 1;
   const clock: Clock = { now, hand: p.handClock };
   const events: ScheduleEvent[] = [];
-  if (d.source !== 'training' || !d.grade || d.grade === 'unscorable' || !d.concepts.length) return events;
+  if (d.source !== 'training' || d.worked || !d.grade || d.grade === 'unscorable' || !d.concepts.length) return events;
   // a wrong answer given with certainty always restarts the item (shortest first review)
   const q = confidentMiss(d) ? Math.min(QUALITY[d.grade], 1) : QUALITY[d.grade];
   const tagged = new Set(d.concepts.map((t) => t.id));

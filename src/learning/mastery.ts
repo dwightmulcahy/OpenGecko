@@ -30,8 +30,8 @@ export interface Mastery {
 }
 
 /** Quality of one decision in [0, 1]: 1 for optimal/acceptable, 0 for critical, else 1 − L/0.12. */
-export function quality(d: Pick<DecisionRecord, 'grade' | 'evLossNorm'> & { confidence?: DecisionRecord['confidence'] }, cfg: MasteryConfig = DEFAULTS.mastery): number {
-  if (d.grade === 'optimal' || d.grade === 'acceptable') return d.confidence === 1 ? 0.6 : 1; // a correct guess counts as half-correct (3 of 5)
+export function quality(d: Pick<DecisionRecord, 'grade' | 'evLossNorm'> & { confidence?: DecisionRecord['confidence']; hint?: true }, cfg: MasteryConfig = DEFAULTS.mastery): number {
+  if (d.grade === 'optimal' || d.grade === 'acceptable') return d.confidence === 1 || d.hint ? 0.6 : 1; // a correct guess or hinted answer counts as 3 of 5
   if (d.grade === 'critical') return 0;
   const L = d.evLossNorm ?? cfg.zeroQualityLoss / 2;
   return 1 - Math.min(1, Math.max(0, L) / cfg.zeroQualityLoss);
@@ -47,7 +47,7 @@ export const confidenceLabel = (c: number): ConfidenceLabel => (c < 0.4 ? 'low' 
 export function evidenceFor(concept: string, decisions: DecisionRecord[], now: number, cfg: MasteryConfig = DEFAULTS.mastery): Evidence[] {
   const out: Evidence[] = [];
   for (const d of decisions) {
-    if (d.migrated || !d.grade || d.grade === 'unscorable') continue;
+    if (d.migrated || d.worked || !d.grade || d.grade === 'unscorable') continue; // worked examples show the answer first
     const tag = d.concepts.find((t) => t.id === concept);
     if (!tag) continue;
     const age = Math.max(0, now - d.t) / DAY;

@@ -352,3 +352,7 @@ dialog.about .about-actions button.primary { color: var(--accent-ink); }
 .why-ok { color: #46a758; font-size: 13px; }
 .cal-row .eq-bar { position: relative; }
 .cal-mark { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #fff; opacity: .7; }
+.worked-example { margin: 8px 0; padding: 10px; border-left: 3px solid #0090ff; background: rgba(0,144,255,.08); font-size: 13px; }
+.worked-example table { margin-top: 6px; }
+.hint { font-size: 13px; color: #9ad; }
+.session-summary h3 { margin-top: 0; }
