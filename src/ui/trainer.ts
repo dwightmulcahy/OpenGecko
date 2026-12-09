@@ -17,12 +17,14 @@ import { newHandId, saveHand, type HandRecord, type ReplayStep } from './history
 import { historyView } from './replayView';
 import { PF_NODE_INFO, type PFNode, type PFResult } from '../engine/pushfold';
 import { GRADE_LABEL } from '../learning/grading';
+import { allowedFor, assessmentDue, assessmentResults, isHeldOut, pickFamily, planAssessment, seenFamilies, trainingVsUnseen, transferGaps } from '../learning/assessment';
+import { stackBand } from '../learning/features';
 import { boardForTexture, generateValidated, holds, preflopScenario, preflopVariation, pushfoldClass, pushfoldParams, sampleKind } from '../learning/variation';
 import type { VariationKind } from '../learning/config';
 import { challengeLevel, conceptViews, historyOf, pick, reviewTargets, type CatalogEntry, type Pick } from '../learning/select';
 import { detectLeaks } from '../learning/leaks';
 import { learningLog } from '../learning/log';
-import { CONCEPTS } from '../learning/concepts';
+import { CONCEPTS, CONCEPT_BY_ID } from '../learning/concepts';
 import { postflopEntries, preflopEntries, pushfoldEntries } from './catalog';
 import { buildDecision, comboVsClass, configHash, familyKey, nutShare, postflopFamily, pushfoldFamily } from '../learning/capture';
 import type { ActionRecord, ReviewItem, ScenarioKind, TrainingMode } from '../learning/types';
@@ -40,6 +42,7 @@ const MODES: [TrainingMode | 'history', string, string][] = [
   ['concept', 'Concept', 'Stay on one concept'],
   ['challenge', 'Challenge', 'The hardest spots at your level; steps up after 3 good answers'],
   ['random', 'Random', 'Uniform random drills, no adaptivity'],
+  ['assessment', 'Assessment', '30 spots you have never trained, feedback at the end'],
   ['history', 'History', 'Replay your past hands'],
 ];
 
@@ -137,7 +140,64 @@ export function trainerView(): HTMLElement {
     newSpotBtn.style.display = fullToggle.style.display = filters && drill === 'postflop' ? '' : 'none';
     clear(spotFilter, h('option', { value: '' }, 'All spots'), ...getCharts().map((s, i) => h('option', { value: String(i) }, s.name)));
   }
-  const next = () => (mode === 'history' ? showHistory() : fullHand && drill === 'postflop' ? nextPostflop() : nextSelected());
+  const next = () => (mode === 'history' ? showHistory() : mode === 'assessment' ? assessmentNext() : fullHand && drill === 'postflop' ? nextPostflop() : nextSelected());
+
+  // ------------------------------------------------------------ assessment (issue #23)
+  /** The running assessment: 30 held-out, never-seen spots, stratified by concept importance. */
+  let assess: { id: string; plan: CatalogEntry[]; i: number; skipped: number } | null = null;
+  function startAssessment() {
+    const cat = catalog().filter((e) => e.kind !== 'postflop' || session.solved);
+    assess = { id: `a${Date.now().toString(36)}`, plan: planAssessment(cat, Math.random), i: 0, skipped: 0 };
+    learningLog.emit('assessment.start', { id: assess.id, planned: assess.plan.length });
+  }
+  function assessmentNext(): unknown {
+    if (!assess || assess.i >= assess.plan.length) {
+      if (assess && assess.i >= assess.plan.length) return assessmentSummary();
+      startAssessment();
+    }
+    const a = assess!;
+    if (!a.plan.length) { clear(stage, h('p', { class: 'muted' }, 'No assessment spots match these filters.')); return; }
+    const entry = a.plan[a.i++];
+    currentPick = { concept: entry.concepts[0], entry, bucket: 'mode', reason: 'assessment', avoidKeys: [], avoidFamilies: [], debug: { weights: {}, candidates: [] } };
+    served = null;
+    if (entry.kind === 'preflop') return nextPreflop();
+    if (entry.kind === 'pushfold') return nextPushFold();
+    return session.solved ? nextPostflop() : assessmentSkip();
+  }
+  /** No fresh held-out family for this entry: swap in another preflop / push-fold entry. */
+  function assessmentSkip(): unknown {
+    if (!assess) return;
+    assess.skipped++;
+    const pool = catalog().filter((e) => e.kind !== 'postflop');
+    if (assess.skipped <= 40 && pool.length) assess.plan.push(pool[Math.floor(Math.random() * pool.length)]);
+    return assessmentNext();
+  }
+  function assessmentSummary() {
+    const a = assess!;
+    const all = getLearningProfile().decisions;
+    const mine = all.filter((d) => d.assessmentId === a.id);
+    const [r] = assessmentResults(mine, Math.random);
+    const tvu = trainingVsUnseen(all);
+    const gaps = transferGaps(all).filter((g) => g.warning);
+    const pc = (x: number) => (Number.isFinite(x) ? `${Math.round(x * 100)}%` : '–');
+    learningLog.emit('assessment.done', { id: a.id, decisions: mine.length, quality: r?.quality.mean, loss: r?.loss.mean });
+    keyHandler = null;
+    clear(stage, h('div', { class: 'assess-summary' },
+      h('h3', null, 'Assessment complete'),
+      r ? h('div', { class: 'stat-tiles four' },
+        tile('Unseen score', pc(r.quality.mean)),
+        tile('EV loss / hand', `${(r.loss.mean * 100).toFixed(1)}%`),
+        tile('95% range', `${(r.loss.lo * 100).toFixed(1)}–${(r.loss.hi * 100).toFixed(1)}%`),
+        tile('Avg time', r.meanDecisionMs ? `${(r.meanDecisionMs / 1000).toFixed(1)} s` : '–')) : h('p', { class: 'muted' }, 'No graded answers.'),
+      h('p', { class: 'note' }, `Training ${pc(tvu.training.quality)} vs unseen spots ${pc(tvu.unseen.quality)}. These spots are held out from training, so this measures how well your play transfers.`),
+      tvu.warning || gaps.length ? h('p', { class: 'warn' }, `You score much better on trained spots than on new ones${gaps.length ? ` (${gaps.slice(0, 3).map((g) => CONCEPT_BY_ID.get(g.concept)?.name ?? g.concept).join(', ')})` : ''}: you may be memorising answers rather than the ideas behind them.`) : null,
+      h('table', { class: 'combo-table' }, h('tr', null, h('th', null, '#'), h('th', null, 'Spot'), h('th', null, 'Concept'), h('th', null, 'Your play'), h('th', null, 'Grade')),
+        ...mine.map((d, i) => h('tr', null, h('td', null, String(i + 1)), h('td', null, `${d.spot.heroPos} ${d.spot.handClass}${d.spot.board.length ? ' · ' + cardsToString(d.spot.board) : ''}`),
+          h('td', null, CONCEPT_BY_ID.get(d.concepts.find((t) => t.primary)?.id ?? '')?.name ?? '–'), h('td', null, d.actions[d.chosen]?.label ?? ''), h('td', null, d.grade ? GRADE_LABEL[d.grade] : '')))),
+      h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => { assess = null; mode = 'adaptive'; savePrefs(); renderMode(); next(); } }, 'Back to training'))));
+    assess = null;
+    renderStats();
+  }
 
   /** Builds the catalog for the current filters. */
   function catalog(): CatalogEntry[] {
@@ -207,7 +267,10 @@ export function trainerView(): HTMLElement {
   }
   /** Selection metadata stored on the decision record. */
   const selection = () => (currentPick ? { concept: currentPick.concept, classId: currentPick.entry.id, bucket: currentPick.bucket, reason: currentPick.reason } : undefined);
-  const variationFields = () => (served ? { variation: served.kind, ...(served.of ? { variationOf: served.of } : {}) } : {});
+  const variationFields = () => ({
+    ...(served ? { variation: served.kind, ...(served.of ? { variationOf: served.of } : {}) } : {}),
+    ...(mode === 'assessment' && assess ? { source: 'assessment' as const, assessmentId: assess.id } : {}),
+  });
   const trainingMode = (): TrainingMode => (mode === 'history' ? 'random' : mode);
   function showHistory() {
     hand = null;
@@ -216,7 +279,7 @@ export function trainerView(): HTMLElement {
   }
 
   // ------------------------------------------------------------ preflop
-  function nextPreflop() {
+  function nextPreflop(): unknown {
     const charts = getCharts();
     const pk = currentPick?.entry.kind === 'preflop' ? currentPick : null;
     const spotId = pk?.entry.id.slice(4);
@@ -235,14 +298,25 @@ export function trainerView(): HTMLElement {
       const r = preflopVariation(orig, kind, pk!.concept, charts, Math.random);
       if (r?.value) { spot = charts.find((s) => s.id === r.value.spotId)!; combo = r.value.combo; noteVariation(item, kind, r.evidence, orig.key); }
       else noteVariation(item, 'fallback', r ? r.rejected.join('; ') : 'unknown spot', orig.key);
+    } else if (mode === 'assessment') {
+      // a held-out hand class the player has never seen in this spot
+      const fam = pickFamily(Array.from({ length: 169 }, (_, i) => `preflop:${spot.id}:${className(Math.floor(i / 13), i % 13)}`), 'assessment', seenFamilies(getLearningProfile().decisions), Math.random);
+      if (!fam) return assessmentSkip();
+      const cs = combosOfClass(fam.split(':')[2]);
+      combo = cs[Math.floor(Math.random() * cs.length)];
     } else {
       const res0 = resolveSpot(spot);
       const playable = new Float32Array(NUM_COMBOS).map((_, k) => (res0.fold[k] < 0.999 ? 1 : 0));
-      // honour the selector's no-repeat lists (exact combo within 50, same hand class within 8)
+      const famOf = (k: number) => { const [rr, cc] = classOfCombo(k); return `preflop:${spot.id}:${className(rr, cc)}`; };
+      // honour the selector's no-repeat lists (exact combo within 50, same hand class within 8) and never touch the assessment pool
       for (let tries = 0; tries < 12; tries++) {
         combo = Math.random() < 0.75 ? weightedPick(playable) : Math.floor(Math.random() * NUM_COMBOS);
-        const [rr, cc] = classOfCombo(combo);
-        if (!pk || (!pk.avoidKeys.includes(`${spot.id}:${combo}`) && !pk.avoidFamilies.includes(`preflop:${spot.id}:${className(rr, cc)}`))) break;
+        if (isHeldOut(famOf(combo))) continue;
+        if (!pk || (!pk.avoidKeys.includes(`${spot.id}:${combo}`) && !pk.avoidFamilies.includes(famOf(combo)))) break;
+      }
+      if (combo < 0 || isHeldOut(famOf(combo))) {
+        const cs = combosOfClass(pickFamily(Array.from({ length: 169 }, (_, i) => `preflop:${spot.id}:${className(Math.floor(i / 13), i % 13)}`), 'training', new Set(), Math.random)!.split(':')[2]);
+        combo = cs[Math.floor(Math.random() * cs.length)];
       }
     }
     const res = resolveSpot(spot);
@@ -308,6 +382,18 @@ export function trainerView(): HTMLElement {
     let sc = (pk?.targetFamily && scenarioForFamily(pk.targetFamily)) || randomScenario(presetId ?? pfPresetSel.value);
     if (pk && !pk.targetFamily && nodeId) sc = { ...sc, node: nodeId as PFNode };
     served = null;
+    // training never uses held-out preset/node/stack-band families; an assessment uses only fresh held-out ones
+    {
+      const heroSeat = PF_NODE_INFO[sc.node].hero;
+      const bands = ['s', 'm', 'l', 'x'].map((b) => `pushfold:${sc.preset.id}:${sc.node}:${b}`);
+      const src = mode === 'assessment' ? 'assessment' : 'training';
+      const cur = `pushfold:${sc.preset.id}:${sc.node}:${stackBand(sc.stacks[heroSeat])}`;
+      if (!allowedFor(src, cur) || (src === 'assessment' && seenFamilies(getLearningProfile().decisions).has(cur))) {
+        const fam = pickFamily(bands, src, seenFamilies(getLearningProfile().decisions), Math.random);
+        if (!fam) { if (src === 'assessment') return assessmentSkip(); }
+        else sc = scenarioForFamily(fam) ?? sc;
+      }
+    }
     let pfVar: { kind: VariationKind; item: ReviewItem | undefined } | null = null;
     if (pk?.targetFamily) {
       pfVar = variationKindFor(pk);
@@ -443,6 +529,7 @@ export function trainerView(): HTMLElement {
       const st = streetOf(v.board)!.toLowerCase();
       const fam = familyKey('postflop', postflopFamily(st, seatOf(hero), line, v.board));
       if (pk && (pk.avoidKeys.includes(`${treeKey()}:${path.join('.')}:${hero}:${v.hands[hero][hi]}`) || pk.avoidFamilies.includes(fam))) continue;
+      if (mode === 'assessment' ? !isHeldOut(fam) || seenFamilies(getLearningProfile().decisions).has(fam) : isHeldOut(fam)) continue;
       if (dueFams.has(fam)) return presentDecision(v, path, line, hero, hi, mode === 'review');
       const facingBet = v.invested[1 - hero] > v.invested[hero];
       const fits = !pk || (st === wantStreet && (wantFacing === 'facing') === facingBet && nodeHolds(pk.concept, v, hero, hi, facingBet));
@@ -451,6 +538,7 @@ export function trainerView(): HTMLElement {
       if ((classMatch && !dueFams.size) || ++found >= 12) break;
     }
     if (classMatch || fallback) return presentDecision(...(classMatch ?? fallback)!);
+    if (mode === 'assessment') return assessmentSkip();
     clear(stage, h('p', { class: 'err' }, 'Could not find a decision for you in this tree. Try a tree with more betting.'));
   }
 
@@ -706,6 +794,7 @@ export function trainerView(): HTMLElement {
   // ------------------------------------------------------------- shared
   /** Stats + rating. Unscorable decisions (noisy or missing solver data) don't move the rating. */
   function record(r: DrillRecord, unscored = false) {
+    if (mode === 'assessment') return; // unseen-spot answers stay out of training stats and rating
     addStat(r);
     lastDelta = unscored ? 0 : rate(r.grade).delta;
   }
@@ -738,7 +827,7 @@ export function trainerView(): HTMLElement {
       h('div', { class: 'review-badge' + (review ? '' : ' slot-hidden') }, 'Review: you missed this spot earlier'),
       h('div', { class: 'q-title' }, title)),
       promptEl, tableWrap, buttons, h('div', { class: 'q-result' }));
-    const animate = animateOn() && frames.length > 0 && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const animate = mode !== 'assessment' && animateOn() && frames.length > 0 && !matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (!animate) { ready(); return; }
     buttons.querySelectorAll('button').forEach((b) => { b.disabled = true; });
     keyHandler = (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); skip(); } };
@@ -756,6 +845,7 @@ export function trainerView(): HTMLElement {
   }
 
   function showResult(a: ResultArgs) {
+    if (mode === 'assessment') { assessmentNext(); return; } // feedback is deferred to the end
     const res = stage.querySelector('.q-result') as HTMLElement;
     stage.querySelectorAll<HTMLButtonElement>('.actions .act').forEach((b, i) => { b.disabled = true; if (i === a.chosen) b.classList.add('chosen'); });
     const hasEV = a.options.some((o) => Number.isFinite(o.ev));
@@ -812,6 +902,7 @@ export function trainerView(): HTMLElement {
         tile('Accuracy', s.length ? pct(acc(s), 0) : '–'),
         tile('Avg EV loss', Number.isFinite(lossOf(s)) ? fmt(lossOf(s), 2) + '%' : '–')),
       reviewDue ? h('p', { class: 'note' }, `${reviewDue} concept${reviewDue === 1 ? '' : 's'} on your review schedule: they come back in new hands, a few hands later at first and then days apart as you get them right.`) : null,
+      unseenSection(),
       h('h4', null, 'Accuracy by street'), ...STREETS.map((st) => bar(st, byStreet.get(st))),
       h('h4', null, 'Position matrix'),
       h('div', { class: 'pos-matrix' }, ...SEATS.map((seat) => {
@@ -825,6 +916,21 @@ export function trainerView(): HTMLElement {
         ...leaks.map(([name, rs]) => h('tr', null, h('td', null, name), h('td', null, String(rs.length)), h('td', null, pct(acc(rs), 0)), h('td', null, Number.isFinite(lossOf(rs)) ? fmt(lossOf(rs), 2) + '%' : '–'))))
         : h('p', { class: 'muted' }, 'Play at least 3 hands in a spot to see your weakest areas.'),
       s.length ? h('button', { class: 'ghost sm', onclick: () => { clearStats(); resetRating(); clearSchedule(); renderStats(); } }, 'Reset progress') : null);
+  }
+
+  /** Training vs unseen-spot performance, and the assessment offer. */
+  function unseenSection() {
+    const all = getLearningProfile().decisions;
+    const tvu = trainingVsUnseen(all);
+    const due = assessmentDue(all, Date.now());
+    const pc = (x: number) => (Number.isFinite(x) ? `${Math.round(x * 100)}%` : '–');
+    return h('div', { class: 'unseen' },
+      h('h4', null, 'Unseen spots'),
+      h('div', { class: 'acc-row' }, h('span', null, 'Training'), h('b', null, pc(tvu.training.quality)), h('span', { class: 'muted' }, String(tvu.training.n))),
+      h('div', { class: 'acc-row' }, h('span', null, 'Unseen'), h('b', null, pc(tvu.unseen.quality)), h('span', { class: 'muted' }, String(tvu.unseen.n))),
+      tvu.warning ? h('p', { class: 'warn' }, 'Big gap between trained and unseen spots: likely memorising answers.') : null,
+      due.due && mode !== 'assessment' ? h('p', { class: 'note' }, `${due.reason}. `,
+        h('button', { class: 'ghost sm', onclick: () => { mode = 'assessment'; renderMode(); next(); } }, 'Take assessment (30 hands)')) : null);
   }
 
   document.addEventListener('keydown', (e) => {

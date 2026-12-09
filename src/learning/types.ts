@@ -66,6 +66,8 @@ export interface DecisionRecord {
   sessionId: string;
   mode: TrainingMode;
   source: 'training' | 'assessment';
+  /** Assessment session id (source 'assessment' only). */
+  assessmentId?: string;
   scenario: { kind: ScenarioKind; key: string; familyKey: string; variationOf?: string; variation?: 'exact' | 'near' | 'concept' | 'contrast' | 'fallback' };
   spot: SpotFeatures;
   actions: ActionRecord[];
