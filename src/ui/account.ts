@@ -2,6 +2,7 @@
 // and their trainer progress is saved to the server; guests keep progress for this browser session.
 // Servers without email (and the offline edition) skip all this and keep progress in the browser.
 import { clear, h, toast } from './dom';
+import { setLearningMode } from './learningStore';
 import { browserProgress, getProgressMode, onProgressChange, setProgressMode, setSyncHook, type Progress } from './store';
 
 interface Player { name: string; email: string }
@@ -33,6 +34,7 @@ export async function initAccount(container = document.getElementById('account')
   if (session.player) { await signedIn(session.player, false); return; }
   if (!registration) return;
   setProgressMode('guest');
+  setLearningMode('guest');
   renderChip();
   if (sessionChoice() !== 'guest') welcome();
 }
@@ -137,6 +139,9 @@ async function signedIn(p: Player, justNow: boolean) {
     api('/api/stats', progress, 'PUT').catch((e) => toast(`Couldn't save your progress: ${(e as Error).message}`, 'error'));
   });
   setProgressMode('player', { records: saved.records ?? [], rating: saved.rating ?? null });
+  let learning: { profile: unknown } = { profile: null };
+  try { learning = await api<{ profile: unknown }>('/api/learning'); } catch { /* older server: profile stays empty */ }
+  setLearningMode('player', { profile: learning.profile, legacyRecords: saved.records });
   renderChip();
   if (justNow) {
     toast(`Signed in as ${p.name}`);
@@ -166,6 +171,7 @@ async function signOut() {
   setSyncHook(null);
   setSessionChoice('guest');
   setProgressMode(registration ? 'guest' : 'local');
+  setLearningMode(registration ? 'guest' : 'local');
   renderChip();
   toast('Signed out. You are playing as a guest.');
 }

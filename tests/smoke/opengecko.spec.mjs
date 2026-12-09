@@ -29,6 +29,12 @@ test('postflop drill solves a random river and deals a hand', async ({ page }) =
   await expect(page.locator('.verdict')).toBeVisible();
   await expect(page.locator('.explain li').first()).toContainText('You hold', { timeout: 30_000 });
   await expect(page.locator('.stats')).toContainText('Rating');
+  // the learning engine stored a full decision record, with range features patched in afterwards
+  await expect.poll(async () => page.evaluate(() => {
+    const p = JSON.parse(localStorage.getItem('opengecko.learning.v1') || 'null');
+    const d = p?.decisions?.at(-1);
+    return d ? [d.scenario.kind, d.spot.street, typeof d.decisionMs, Array.isArray(d.spot.rangeEquity)] : null;
+  }), { timeout: 30_000 }).toEqual(['postflop', 'river', 'number', true]);
 });
 
 test('full-hand mode plays a hand to the end', async ({ page }) => {

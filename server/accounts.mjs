@@ -7,7 +7,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const CODE_TTL = 10 * 60_000, RESEND_GAP = 60_000, MAX_ATTEMPTS = 5, SESSION_TTL = 30 * 86_400_000;
-const MAX_BODY = 2_000_000, MAX_RECORDS = 5000, COOKIE = 'og_session';
+const MAX_BODY = 2_000_000, MAX_LEARNING_BODY = 6_000_000, MAX_RECORDS = 5000, COOKIE = 'og_session';
 const EMAIL_RE = /^[^\s@<>"',;:()[\]\\]{1,64}@[^\s@<>"',;:()[\]\\]{1,190}\.[a-z]{2,24}$/i;
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -23,6 +23,7 @@ export function createAccounts({ dataDir, mailer, cookieSecure = false, now = ()
     CREATE TABLE IF NOT EXISTS codes (email TEXT PRIMARY KEY, code_hash TEXT NOT NULL, name TEXT, expires_at INTEGER NOT NULL, attempts INTEGER NOT NULL, sent_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, player_id INTEGER NOT NULL, expires_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS stats (player_id INTEGER PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS learning (player_id INTEGER PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL);
   `);
   const q = {
     playerByEmail: db.prepare('SELECT * FROM players WHERE email = ?'),
@@ -38,6 +39,8 @@ export function createAccounts({ dataDir, mailer, cookieSecure = false, now = ()
     purge: db.prepare('DELETE FROM sessions WHERE expires_at <= ?'),
     stats: db.prepare('SELECT data FROM stats WHERE player_id = ?'),
     putStats: db.prepare('INSERT OR REPLACE INTO stats (player_id, data, updated_at) VALUES (?, ?, ?)'),
+    learning: db.prepare('SELECT data FROM learning WHERE player_id = ?'),
+    putLearning: db.prepare('INSERT OR REPLACE INTO learning (player_id, data, updated_at) VALUES (?, ?, ?)'),
   };
 
   const cookieOf = (req) => {
@@ -53,13 +56,13 @@ export function createAccounts({ dataDir, mailer, cookieSecure = false, now = ()
     return s ? q.playerById.get(s.player_id) : null;
   };
 
-  async function readJson(req) {
+  async function readJson(req, limit = MAX_BODY) {
     if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) throw new HttpError(415, 'json_required', 'Send JSON');
     let size = 0;
     const chunks = [];
     for await (const c of req) {
       size += c.length;
-      if (size > MAX_BODY) throw new HttpError(413, 'too_large', 'Request too large');
+      if (size > limit) throw new HttpError(413, 'too_large', 'Request too large');
       chunks.push(c);
     }
     try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { throw new HttpError(400, 'bad_json', 'Invalid JSON'); }
@@ -151,7 +154,7 @@ export function createAccounts({ dataDir, mailer, cookieSecure = false, now = ()
 
   /** Handles /api/session, /api/auth/*, /api/stats. Returns false for other paths. */
   async function handle(req, res, pathname) {
-    if (!pathname.startsWith('/api/session') && !pathname.startsWith('/api/auth/') && pathname !== '/api/stats') return false;
+    if (!pathname.startsWith('/api/session') && !pathname.startsWith('/api/auth/') && pathname !== '/api/stats' && pathname !== '/api/learning') return false;
     try {
       if (req.method !== 'GET') checkOrigin(req);
       if (pathname === '/api/session' && req.method === 'GET') {
@@ -178,6 +181,20 @@ export function createAccounts({ dataDir, mailer, cookieSecure = false, now = ()
           const next = { ...saved, ...sanitizeStats(await readJson(req)) };
           q.putStats.run(p.id, JSON.stringify(next), now());
           return json(res, 200, { ok: true, records: next.records.length }), true;
+        }
+      }
+      if (pathname === '/api/learning') { // learning-engine profile (issue #16), stored as one document per player
+        const p = currentPlayer(req);
+        if (!p) throw new HttpError(401, 'signed_out', 'Sign in to save your learning profile');
+        if (req.method === 'GET') return json(res, 200, { profile: JSON.parse(q.learning.get(p.id)?.data || 'null') }), true;
+        if (req.method === 'PUT') {
+          const body = await readJson(req, MAX_LEARNING_BODY);
+          const prof = body.profile;
+          if (!prof || typeof prof !== 'object' || prof.v !== 1 || !Array.isArray(prof.decisions) || prof.decisions.length > 10_000) {
+            throw new HttpError(400, 'bad_profile', 'Learning profile is malformed');
+          }
+          q.putLearning.run(p.id, JSON.stringify(prof), now());
+          return json(res, 200, { ok: true, decisions: prof.decisions.length }), true;
         }
       }
       throw new HttpError(405, 'method', 'Method not allowed');

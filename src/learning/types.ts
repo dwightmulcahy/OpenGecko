@@ -1,0 +1,90 @@
+// Learning engine data model (issue #16). Pure data: no DOM, no storage.
+
+export type LegacyGrade = 'perfect' | 'good' | 'inaccuracy' | 'mistake';
+export type TrainingMode = 'adaptive' | 'weakness' | 'review' | 'concept' | 'assessment' | 'random' | 'challenge';
+export type ScenarioKind = 'preflop' | 'postflop' | 'pushfold';
+export type Street = 'preflop' | 'flop' | 'turn' | 'river';
+
+export interface BoardTexture {
+  paired: boolean;
+  monotone: boolean;
+  twoTone: boolean;
+  rainbow: boolean;
+  /** At least three cards within a five-rank window (straight possible). */
+  connected: boolean;
+  /** Highest rank on board, 0 = deuce … 12 = ace. */
+  highCard: number;
+}
+
+export interface SpotFeatures {
+  format: 'cash' | 'tournament';
+  street: Street;
+  heroPos: string;
+  villainPos: string | null;
+  players: number;
+  effStackBb: number;
+  potBb: number;
+  spr: number | null;
+  board: number[];
+  texture: BoardTexture | null;
+  /** Actions before this decision, e.g. ["BTN Bet 1.82"]. */
+  line: string[];
+  facingBb: number;
+  /** Equity needed to call (facing / (pot + facing)), null when not facing a bet. */
+  potOdds: number | null;
+  heroCards: number[];
+  /** Preflop class, e.g. "AKs". */
+  handClass: string;
+  /** Postflop made-hand category, e.g. "Two pair". */
+  madeHand: string | null;
+  /** Hero's equity against the villain's range at this node (filled asynchronously). */
+  heroEquity: number | null;
+  /** [hero range, villain range] equity at this node (filled asynchronously). */
+  rangeEquity: [number, number] | null;
+  /** [hero, villain] reach-weighted share of combos with ≥ 85% equity vs the other range. */
+  nutShare: [number, number] | null;
+  /** Per action: hero combo's solver frequency minus the average of the other combos in its class. */
+  comboVsClass: number[] | null;
+  icm?: { payouts: number[]; stacks: number[]; node: string; chipFreq: number; icmFreq: number };
+  spotId?: string;
+  spotGroup?: string;
+}
+
+export interface ActionRecord { label: string; kind: string; amount?: number; freq: number | null; ev: number | null }
+
+export interface ConceptTag { id: string; weight: number; evidence: string; primary?: boolean }
+
+export interface DecisionRecord {
+  id: string;
+  t: number;
+  sessionId: string;
+  mode: TrainingMode;
+  source: 'training' | 'assessment';
+  scenario: { kind: ScenarioKind; key: string; familyKey: string; variationOf?: string };
+  spot: SpotFeatures;
+  actions: ActionRecord[];
+  chosen: number;
+  /** Best EV minus chosen EV in bb (cash) or % of the prize pool (push/fold). */
+  evLossBb: number | null;
+  /** Loss normalised by pot (or prize-pool share): see issue #18. */
+  evLossNorm: number | null;
+  legacyGrade: LegacyGrade;
+  concepts: ConceptTag[];
+  /** Milliseconds from the buttons unlocking to the click (animation excluded). */
+  decisionMs: number | null;
+  confidence?: 1 | 2 | 3;
+  /** Earlier decisions with the same familyKey. */
+  priorEncounters: number;
+  solver: { engine: string; version: string; configHash: string; exploitabilityPct?: number };
+  /** Set when a record came from the pre-learning-engine stats. */
+  migrated?: true;
+}
+
+export interface LearningProfile {
+  v: 1;
+  createdAt: number;
+  decisions: DecisionRecord[];
+  /** Decisions dropped by the size cap (their effect is summarised per concept later, #19). */
+  archivedCount: number;
+  settings: Record<string, unknown>;
+}
