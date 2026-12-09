@@ -4,7 +4,7 @@ OpenGecko's push/fold solver (`src/engine/pushfold.ts`) was checked against publ
 
 ## Setup
 
-Reference spot used throughout: three players with **10 bb each** (counted before the blinds), blinds 0.5/1, no antes, payouts **50/30/20**. OpenGecko model: Malmuth–Harville ICM, 169×169 all-in equity table with card removal, fictitious play (400 iterations in the app; 2,000 shown for reference), split pots counted as half a win, and no 3-way all-ins after a call.
+Reference spot used throughout: three players with **10 bb each** (counted before the blinds), blinds 0.5/1, no antes, payouts **50/30/20**. OpenGecko model: Malmuth–Harville ICM, a 169×169 all-in equity table with card removal, and fictitious play (400 iterations in the app; 2,000 shown for reference). Split pots count as half a win. Since #14 the BB may overcall a BTN shove that the SB called: the 3-way all-in, with side pots, is valued from the three pairwise equities (product model).
 
 ## 1. TrainingSharks: ICM push/fold charts, 3-handed 50/30/20
 
@@ -27,16 +27,22 @@ Source: a Two Plus Two thread, [3 handed unexploitable shoves](https://forumserv
 
 | BTN first in | HoldemResources | OpenGecko (400 it.) | OpenGecko (2,000 it.) |
 |---|---|---|---|
-| BTN push, ICM | 27% | 25.1% | 24.4% |
-| SB call vs BTN, ICM | 7.1% | 7.1% | 6.9% |
-| BB overcall after SB calls | 1.8% | not modelled (always folds) | — |
+| BTN push, ICM | 27% | 25.2% | 25.0% |
+| SB call vs BTN, ICM | 7.1% | 7.1% | 6.8% |
+| BB overcall after SB calls | 1.8% | 2.5% | 2.2% |
 
-The SB call matches. The BTN shove is about 2–3 points tighter in OpenGecko. That is the expected direction: HoldemResources lets the BB overcall, and its BB calling range after an SB fold isn't quoted. The difference is small but real, and it comes from the no-overcall simplification (tracked in #5).
+The SB call matches, and the BB overcall is close (2.2–2.5% vs 1.8%). The BTN shove stays about 2 points tighter.
+
+Adding overcalls barely moved it: without them, OpenGecko gives 25.1% and 24.4%. So the remaining gap isn't the overcall. The likely causes are two simplifications that don't exist in HoldemResources:
+- Card removal is only applied between the two players in a pot, not against the third.
+- The 3-way pot equity comes from the product model rather than exact enumeration.
+
+A small gap of this size usually changes only a few borderline hands.
 
 ## Verdict
 
 - **Blind vs blind (SB first in, BB call):** matches a published solver with the same model to within 0.3 points, under both ICM and chip EV, including the break-even equities.
-- **BTN first in:** within about 3 points of HoldemResources. The gap is explained by OpenGecko not modelling 3-way all-ins. The SB call against a BTN shove matches.
+- **BTN first in:** within about 2 points of HoldemResources. The SB call against a BTN shove matches, and the BB overcall is within 0.7 points.
 - **Convergence:** 400 iterations (the app's setting, ~0.4 s) are within about 0.7 points of 2,000 iterations.
 
 A regression test (`tests/unit/pushfold.test.ts`) pins the TrainingSharks figures so solver changes can't drift silently.

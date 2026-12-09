@@ -184,7 +184,7 @@ export function trainerView(): HTMLElement {
       // 0.2% of the pool ≈ "good", 1% ≈ "inaccuracy" (scaled onto the shared grading thresholds)
       const grade = gradeOf(options[i].freq, Math.max(options[0].freq, options[1].freq), lossPool * 5);
       record({ t: Date.now(), mode: 'preflop', category: `Push/fold · ${info.label}`, grade, evLoss: NaN, street: 'Preflop', position: heroSeat, potType: `Push/fold · ${sc.preset.short}`, review: false });
-      const villainIdx = sc.node === 'sbCallVsBtn' || sc.node === 'bbCallVsBtn' ? 'btnPush' : sc.node === 'bbCallVsSb' ? 'sbPush' : null;
+      const villainIdx = sc.node === 'sbCallVsBtn' || sc.node === 'bbCallVsBtn' || sc.node === 'bbOvercall' ? 'btnPush' : sc.node === 'bbCallVsSb' ? 'sbPush' : null;
       const explain = (async () => {
         let eq: number | null = null;
         if (villainIdx) {
@@ -203,7 +203,9 @@ export function trainerView(): HTMLElement {
     };
     const { frames, final } = pfFrames(sc, heroCards);
     const prior = sc.node === 'sbCallVsBtn' || sc.node === 'bbCallVsBtn' ? ['BTN', sc.stacks[0]] as const : sc.node === 'bbCallVsSb' ? ['SB', sc.stacks[1]] as const : null;
-    const prompt = prior
+    const prompt = sc.node === 'bbOvercall'
+      ? [seatTag('BTN', 'villain'), ` shoves ${sc.stacks[0]} bb, `, seatTag('SB', 'villain'), ' calls ', h('span', { class: 'arrow' }, '→'), ' your action in the ', seatTag(heroSeat, 'hero')]
+      : prior
       ? [seatTag(prior[0], 'villain'), ` shoves ${prior[1]} bb `, h('span', { class: 'arrow' }, '→'), ' your action in the ', seatTag(heroSeat, 'hero')]
       : [sc.node === 'sbPush' ? 'BTN folds ' : 'First to act ', h('span', { class: 'arrow' }, '→'), ' your action in the ', seatTag(heroSeat, 'hero')];
     renderQuestion(`${sc.preset.name} · stacks ${sc.stacks.join(' / ')} bb`, `${info.label}, ${sc.preset.short}`, final, options, answer, false, prompt, frames);

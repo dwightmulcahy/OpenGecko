@@ -1,7 +1,9 @@
 /*
  * 3-handed push/fold equilibrium (BTN, SB, BB) under chip EV or ICM.
  * Strategies are per hand class (169). Solved by fictitious play over best responses.
- * Simplification: after a shove is called, the remaining player folds (no 3-way all-ins).
+ * The BB may overcall a BTN shove that the SB called (3-way all-in, with side pots). 3-way pot
+ * equity is estimated from the three pairwise equities (product model), which is accurate enough
+ * for this rare, very tight node.
  */
 import { CLASS_COMBOS } from './cards';
 import { icm } from './icm';
@@ -26,17 +28,22 @@ function tables() {
 export const classEquity = (i: number, j: number) => tables().EQ[i * N + j];
 const COMBOS = CLASS_COMBOS.map((c) => c.length);
 
-export type PFNode = 'btnPush' | 'sbCallVsBtn' | 'bbCallVsBtn' | 'sbPush' | 'bbCallVsSb';
-export const PF_NODES: PFNode[] = ['btnPush', 'sbCallVsBtn', 'bbCallVsBtn', 'sbPush', 'bbCallVsSb'];
+export type PFNode = 'btnPush' | 'sbCallVsBtn' | 'bbCallVsBtn' | 'sbPush' | 'bbCallVsSb' | 'bbOvercall';
+export const PF_NODES: PFNode[] = ['btnPush', 'sbCallVsBtn', 'bbCallVsBtn', 'sbPush', 'bbCallVsSb', 'bbOvercall'];
 export const PF_NODE_INFO: Record<PFNode, { hero: 0 | 1 | 2; act: 'Push' | 'Call'; label: string }> = {
   btnPush: { hero: 0, act: 'Push', label: 'BTN first in' },
   sbCallVsBtn: { hero: 1, act: 'Call', label: 'SB vs BTN shove' },
   bbCallVsBtn: { hero: 2, act: 'Call', label: 'BB vs BTN shove' },
   sbPush: { hero: 1, act: 'Push', label: 'SB first in' },
   bbCallVsSb: { hero: 2, act: 'Call', label: 'BB vs SB shove' },
+  bbOvercall: { hero: 2, act: 'Call', label: 'BB vs BTN shove and SB call' },
 };
 
-export interface PFConfig { stacks: [number, number, number]; payouts: number[]; mode: 'icm' | 'chip'; sb?: number; bb?: number }
+export interface PFConfig {
+  stacks: [number, number, number]; payouts: number[]; mode: 'icm' | 'chip'; sb?: number; bb?: number;
+  /** Let the BB overcall (3-way all-ins). Default true. */
+  overcalls?: boolean;
+}
 export interface PFResult {
   strategy: Record<PFNode, Float32Array>;           // probability of Push/Call per class
   ev: Record<PFNode, [Float32Array, Float32Array]>; // [EV of fold, EV of push/call] per class
@@ -63,6 +70,45 @@ export function solvePushFold(cfg: PFConfig, iterations = 400): PFResult {
     st[dead] -= posted[dead]; st[w] += posted[dead];
     return st;
   };
+  // 3-way all-in: everyone puts in up to the second-largest stack; main pot 3×smallest,
+  // side pot between the two larger stacks. Values memoised by (main winner, side winner).
+  const order = [0, 1, 2].sort((a, b) => S[a] - S[b]);
+  const [small, mid, big] = order;
+  const cap = S[mid];
+  const tri3: Record<string, number[]> = {};
+  const triValue = (wMain: number, wSide: number) => {
+    const key = `${wMain}${wSide}`;
+    if (!tri3[key]) {
+      const st = S.map((x) => x - Math.min(x, cap));
+      st[wMain] += 3 * S[small];
+      st[wSide] += 2 * (cap - S[small]);
+      tri3[key] = value(st);
+    }
+    return tri3[key];
+  };
+  /** Expected values of a 3-way all-in from pairwise equities e01, e02, e12 (row player wins). */
+  const threeWay = (e01: number, e02: number, e12: number) => {
+    const a = e01 * e02, b = (1 - e01) * e12, c = (1 - e02) * (1 - e12);
+    const t = a + b + c || 1;
+    const pMain = [a / t, b / t, c / t];
+    const pair = (x: number, y: number) => { // P(x beats y)
+      const [lo, hi] = x < y ? [x, y] : [y, x];
+      const e = lo === 0 ? (hi === 1 ? e01 : e02) : e12;
+      return x === lo ? e : 1 - e;
+    };
+    const out = [0, 0, 0];
+    for (let w = 0; w < 3; w++) {
+      if (!pMain[w]) continue;
+      const sides = w === small ? [[mid, pair(mid, big)], [big, 1 - pair(mid, big)]] as const : [[w, 1]] as const;
+      for (const [sw, ps] of sides) {
+        const v = triValue(w, sw);
+        for (let k = 0; k < 3; k++) out[k] += pMain[w] * ps * v[k];
+      }
+    }
+    return out;
+  };
+  const overcalls = cfg.overcalls !== false;
+
   const V = {
     btnWalk: value(walk(0, [1, 2])),
     btnBeatsSb: value(allin(0, 1, 2)), sbBeatsBtn: value(allin(1, 0, 2)),
@@ -72,6 +118,7 @@ export function solvePushFold(cfg: PFConfig, iterations = 400): PFResult {
   };
 
   const strat = Object.fromEntries(PF_NODES.map((n) => [n, new Float32Array(N).fill(0.5)])) as Record<PFNode, Float32Array>;
+  if (!overcalls) strat.bbOvercall.fill(0);
   const ev = Object.fromEntries(PF_NODES.map((n) => [n, [new Float32Array(N), new Float32Array(N)]])) as Record<PFNode, [Float32Array, Float32Array]>;
 
   /** P(opponent continues) and hero equity vs the continuing range, given hero class h. */
@@ -107,12 +154,18 @@ export function solvePushFold(cfg: PFConfig, iterations = 400): PFResult {
     const subgameAfterBtnFold = mix(1 - sbVsBb.pA, V.bbWalk,
       mix(1 - sbVsBb.q, V.sbSteal, mix(sbVsBb.e, V.sbBeatsBb, V.bbBeatsSb)));
     const afterSbFoldVsBtn = mix(1 - btnVsBb.q, V.btnWalk, mix(btnVsBb.e, V.btnBeatsBb, V.bbBeatsBtn));
+    // BTN shoves, SB calls: the BB overcalls with probability qOC (range level)
+    const btnVsSbCall = agg(strat.btnPush, strat.sbCallVsBtn).e;
+    const btnVsOc = agg(strat.btnPush, strat.bbOvercall).e;
+    const sbCallVsOc = agg(strat.sbCallVsBtn, strat.bbOvercall).e;
+    const qOC = overcalls ? agg(strat.bbOvercall, strat.bbOvercall).pA : 0;
 
     for (let h = 0; h < N; h++) {
       // BTN
       {
         const s1 = vs(h, strat.sbCallVsBtn), b1 = vs(h, strat.bbCallVsBtn);
-        const sbCalled = mix(s1.e, V.btnBeatsSb, V.sbBeatsBtn);
+        const oc = vs(h, strat.bbOvercall);
+        const sbCalled = mix(qOC, threeWay(s1.e, oc.e, sbCallVsOc), mix(s1.e, V.btnBeatsSb, V.sbBeatsBtn));
         const bbStage = mix(b1.q, mix(b1.e, V.btnBeatsBb, V.bbBeatsBtn), V.btnWalk);
         ev.btnPush[1][h] = mix(s1.q, sbCalled, bbStage)[0];
         ev.btnPush[0][h] = subgameAfterBtnFold[0];
@@ -120,7 +173,8 @@ export function solvePushFold(cfg: PFConfig, iterations = 400): PFResult {
       // SB facing BTN shove
       {
         const r = vs(h, strat.btnPush);
-        ev.sbCallVsBtn[1][h] = mix(r.e, V.sbBeatsBtn, V.btnBeatsSb)[1];
+        const oc = vs(h, strat.bbOvercall);
+        ev.sbCallVsBtn[1][h] = mix(qOC, threeWay(1 - r.e, btnVsOc, oc.e), mix(r.e, V.sbBeatsBtn, V.btnBeatsSb))[1];
         ev.sbCallVsBtn[0][h] = afterSbFoldVsBtn[1];
       }
       // BB facing BTN shove (SB folded)
@@ -128,6 +182,12 @@ export function solvePushFold(cfg: PFConfig, iterations = 400): PFResult {
         const r = vs(h, strat.btnPush);
         ev.bbCallVsBtn[1][h] = mix(r.e, V.bbBeatsBtn, V.btnBeatsBb)[2];
         ev.bbCallVsBtn[0][h] = V.btnWalk[2];
+      }
+      // BB facing BTN shove and SB call: overcall (3-way) or fold
+      {
+        const b = vs(h, strat.btnPush), sCall = vs(h, strat.sbCallVsBtn);
+        ev.bbOvercall[1][h] = threeWay(btnVsSbCall, 1 - b.e, 1 - sCall.e)[2];
+        ev.bbOvercall[0][h] = mix(btnVsSbCall, V.btnBeatsSb, V.sbBeatsBtn)[2];
       }
       // SB first in
       {
@@ -148,6 +208,7 @@ export function solvePushFold(cfg: PFConfig, iterations = 400): PFResult {
     evaluate();
     const step = 1 / (t + 1);
     for (const n of PF_NODES) {
+      if (n === 'bbOvercall' && !overcalls) continue;
       const s = strat[n], [f, a] = ev[n];
       for (let h = 0; h < N; h++) s[h] += ((a[h] > f[h] ? 1 : 0) - s[h]) * step;
     }
