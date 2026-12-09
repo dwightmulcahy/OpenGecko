@@ -1,6 +1,7 @@
 import './app.css';
 import './style.css';
 import { initVersionLabel } from './about.mjs';
+import { initAccount } from './ui/account';
 import { h } from './ui/dom';
 import { preflopView } from './ui/preflop';
 import { solverView } from './ui/solverView';
@@ -37,3 +38,4 @@ initVersionLabel();
 const initial = location.hash.slice(1);
 show(tabs.some((t) => t.id === initial) ? initial : 'trainer');
 document.body.dataset.ready = 'true';
+initAccount();

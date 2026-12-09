@@ -35,7 +35,62 @@ export interface DrillRecord {
 }
 export type Grade = 'perfect' | 'good' | 'inaccuracy' | 'mistake';
 
+export interface Rating { value: number; history: number[] }
+export interface Progress { records: DrillRecord[]; rating: Rating | null }
+
+/**
+ * Where trainer progress lives:
+ * - local: this browser (localStorage). Used when the server has no player accounts, or offline.
+ * - guest: this browser session only (sessionStorage), when accounts exist but you play as a guest.
+ * - player: your account on the server; kept in memory and saved back after each change.
+ */
+export type ProgressMode = 'local' | 'guest' | 'player';
+const KEY_RATING = 'opengecko.rating.v1';
+let mode: ProgressMode = 'local';
 let stats: DrillRecord[] = load(KEY_STATS, []);
+let rating: Rating | null = load<Rating | null>(KEY_RATING, null);
+let syncHook: ((p: Progress) => void) | null = null;
+let syncTimer = 0;
+const progressListeners = new Set<() => void>();
+
+const store = (): Storage | null => {
+  try { return mode === 'local' ? localStorage : mode === 'guest' ? sessionStorage : null; } catch { return null; }
+};
+function persist() {
+  const st = store();
+  if (st) {
+    try { st.setItem(KEY_STATS, JSON.stringify(stats)); st.setItem(KEY_RATING, JSON.stringify(rating)); } catch { /* full or blocked */ }
+  } else if (syncHook) {
+    clearTimeout(syncTimer);
+    syncTimer = window.setTimeout(() => syncHook?.({ records: stats, rating }), 800);
+  }
+  progressListeners.forEach((f) => f());
+}
+
+export const getProgressMode = () => mode;
+export const onProgressChange = (f: () => void) => progressListeners.add(f);
+export function setSyncHook(f: ((p: Progress) => void) | null) { syncHook = f; }
+
+/** Switches where progress lives. For `player`, pass the progress loaded from the server. */
+export function setProgressMode(next: ProgressMode, fromServer?: Progress) {
+  clearTimeout(syncTimer);
+  mode = next;
+  if (next === 'player') { stats = fromServer?.records ?? []; rating = fromServer?.rating ?? null; }
+  else {
+    const st = store();
+    const read = <T>(k: string, d: T): T => { try { const v = st?.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
+    stats = read(KEY_STATS, []); rating = read<Rating | null>(KEY_RATING, null);
+  }
+  progressListeners.forEach((f) => f());
+}
+
+/** Progress saved in this browser's localStorage (offered for import into a new account). */
+export function browserProgress(): Progress {
+  return { records: load(KEY_STATS, []), rating: load<Rating | null>(KEY_RATING, null) };
+}
+
 export const getStats = () => stats;
-export function addStat(r: DrillRecord) { stats = [...stats.slice(-4999), r]; save(KEY_STATS, stats); }
-export function clearStats() { stats = []; save(KEY_STATS, stats); }
+export function addStat(r: DrillRecord) { stats = [...stats.slice(-4999), r]; persist(); }
+export function clearStats() { stats = []; persist(); }
+export const getStoredRating = () => rating;
+export function setStoredRating(r: Rating | null) { rating = r; persist(); }

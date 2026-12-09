@@ -60,6 +60,8 @@ jobs:
         run: npm run typecheck
       - name: Engine unit tests (vitest)
         run: npm test
+      - name: Server API tests (accounts)
+        run: npm run test:server
       - run: npm run build:web
       - run: npm run build:offline
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

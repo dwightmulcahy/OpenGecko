@@ -2,7 +2,7 @@
 // and a review queue that re-serves spots you misplayed.
 import { cardsToString } from '../engine/cards';
 import { categoryOf, evaluate } from '../engine/evaluator';
-import type { Grade } from './store';
+import { getStoredRating, setStoredRating, type Grade, type Rating } from './store';
 
 // ------------------------------------------------------------ explanations
 export interface ExplainInput {
@@ -79,13 +79,12 @@ export function explainPreflop(hand: string, hero: string, villain: string | und
 }
 
 // ------------------------------------------------------------------ rating
-const KEY_RATING = 'opengecko.rating.v1';
-export interface Rating { value: number; history: number[] }
+export type { Rating } from './store';
 const SCORE: Record<Grade, number> = { perfect: 1, good: 0.75, inaccuracy: 0.3, mistake: 0 };
 
 export function getRating(): Rating {
-  try { const r = JSON.parse(localStorage.getItem(KEY_RATING) || ''); if (typeof r.value === 'number') return r; } catch { /* none yet */ }
-  return { value: 1200, history: [] };
+  const r = getStoredRating();
+  return r && typeof r.value === 'number' ? r : { value: 1200, history: [] };
 }
 
 /** Elo update against a fixed 1400-rated "spot": you climb by grading well, faster while new. */
@@ -95,11 +94,11 @@ export function rate(grade: Grade): { rating: Rating; delta: number } {
   const k = r.history.length < 30 ? 32 : 16;
   const delta = Math.round(k * (SCORE[grade] - expected));
   const next = { value: r.value + delta, history: [...r.history.slice(-199), r.value + delta] };
-  try { localStorage.setItem(KEY_RATING, JSON.stringify(next)); } catch { /* storage unavailable */ }
+  setStoredRating(next);
   return { rating: next, delta };
 }
 
-export function resetRating() { try { localStorage.removeItem(KEY_RATING); } catch { /* ignore */ } }
+export function resetRating() { setStoredRating(null); }
 
 // ------------------------------------------------------------ review queue
 /** Misplayed spots come back after a few hands until you get them right. */

@@ -59,6 +59,10 @@ Large flop trees are refused by the memory guard.
 - [x] ICM push/fold (3-handed) with chip-EV comparison, [validated against published results](docs/icm-validation.md)
 - [ ] ICM postflop, bubble with more players, MTT and Spin trees (#5)
 
+## Player accounts
+
+Optional guest or registered play, like Qwixx AI. Set SMTP in `.env` and players can register with a six-digit email code; their progress is saved on the server (SQLite in the `/data` volume) and follows them across devices. Without SMTP, progress simply stays in each browser. Setup and details: [docs/PLAYER_ACCOUNTS.md](docs/PLAYER_ACCOUNTS.md).
+
 ## Version label, Build information and What's new
 
 The build version sits next to the OpenGecko title (`v1.4.2` for releases, `dev <commit>` for local builds). Clicking it opens the **Build information** dialog, the same one the other apps use: version, commit, edition, build time, server start time, links to the release notes and issue tracker, and **Copy details** for bug reports.

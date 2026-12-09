@@ -289,3 +289,20 @@ dialog.about::backdrop { background: rgb(2 6 4 / .85); }
 dialog.about .about-kv { grid-template-columns: max-content 1fr; gap: 9px 16px; }
 dialog.about .about-kv dt { color: var(--muted); font-weight: 700; }
 dialog.about .about-actions button.primary { color: var(--accent-ink); }
+/* guest / player account */
+.account { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.account:empty { display: none; }
+.acct-name { font-weight: 700; color: var(--accent); max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acct-guest { color: var(--muted); }
+.acct-btn { font-size: 12px; padding: 4px 10px; }
+.acct-modal { width: min(440px, 100%); }
+.acct-head { display: flex; justify-content: space-between; align-items: center; }
+.acct-head h3 { margin: 0; }
+.acct-form { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+.acct-form input { font-size: 16px; padding: 9px 10px; }
+.acct-form .primary { padding: 10px; font-size: 15px; }
+.acct-choices { display: flex; gap: 10px; justify-content: flex-end; margin: 16px 0 6px; flex-wrap: wrap; }
+.acct-choices button { min-height: 44px; padding: 0 18px; }
+.acct-msg { color: var(--danger); font-size: 13px; min-height: 1em; margin: 8px 0 0; }
+.acct-msg:empty { display: none; }
+.progress-note { margin-top: -6px; }
