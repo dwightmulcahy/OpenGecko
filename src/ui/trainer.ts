@@ -1,11 +1,14 @@
 import { CLASS_COMBOS, COMBO_C1, COMBO_C2, NUM_COMBOS, classOfCombo, className } from '../engine/cards';
 import type { NodeView } from '../engine/worker';
 import { ACTION_COLORS, resolveSpot, type ChartSpot } from '../data/charts';
-import { cardChip, clear, fmt, h, pct } from './dom';
+import { clear, fmt, h, pct, toast } from './dom';
 import { RangeGrid } from './grid';
 import { solverClient } from './client';
 import { PLAYER, STREET, actionColor, session } from './session';
 import { addStat, clearStats, getCharts, getStats, type Grade } from './store';
+import { preflopTable, renderTable, SEATS, type Seat, type TableState } from './table';
+import { SPOT_PRESETS, presetConfig } from '../data/spots';
+import { cardsToString } from '../engine/cards';
 
 const GRADE_TEXT: Record<Grade, string> = { perfect: 'Perfect', good: 'Good', inaccuracy: 'Inaccuracy', mistake: 'Mistake' };
 
@@ -30,11 +33,13 @@ export function trainerView(): HTMLElement {
   const statsEl = h('div', { class: 'panel stats' });
   const modeSeg = h('div', { class: 'seg' });
   const spotFilter = h('select', { onchange: () => nextPreflop() });
+  const newSpotBtn = h('button', { class: 'ghost sm', onclick: () => loadSpot('river') }, 'New random river');
   let keyHandler: ((e: KeyboardEvent) => void) | null = null;
 
   function renderMode() {
     clear(modeSeg, ...(['preflop', 'postflop'] as const).map((m) => h('button', { class: mode === m ? 'on' : '', onclick: () => { mode = m; renderMode(); next(); } }, m === 'preflop' ? 'Preflop drills' : 'Postflop drills')));
     spotFilter.style.display = mode === 'preflop' ? '' : 'none';
+    newSpotBtn.style.display = mode === 'postflop' ? '' : 'none';
     clear(spotFilter, h('option', { value: '' }, 'All spots'), ...getCharts().map((s, i) => h('option', { value: String(i) }, s.name)));
   }
   const next = () => (mode === 'preflop' ? nextPreflop() : nextPostflop());
@@ -62,14 +67,20 @@ export function trainerView(): HTMLElement {
       g.select(r, c);
       showResult(grade, options.map((o) => ({ ...o, ev: NaN })), i, h('div', { class: 'grid-wrap small' }, g.el), `${className(r, c)} in ${spot.name}`);
     };
-    renderQuestion('6-max · 100bb · ' + spot.name, scenario, [COMBO_C1[combo], COMBO_C2[combo]], null, options, answer);
+    const hand = [COMBO_C1[combo], COMBO_C2[combo]];
+    const table = preflopTable(spot.hero as Seat, hand, spot.villain as Seat | undefined, spot.villain === 'SB' ? 3 : 2.5);
+    renderQuestion('6-max · 100bb · ' + spot.name, scenario, table, options, answer);
   }
 
   // ----------------------------------------------------------- postflop
   async function nextPostflop() {
     if (!session.solved) {
-      clear(stage, h('div', { class: 'empty' }, h('h3', null, 'Solve a spot first'),
-        h('p', { class: 'muted' }, 'Postflop drills deal you random hands from the spot loaded in the Solver tab and grade you against its strategy and EV.')));
+      clear(stage, h('div', { class: 'empty' }, h('h3', null, 'Pick a postflop spot'),
+        h('p', { class: 'muted' }, 'Drills deal you random hands from a solved spot and grade you on GTO frequency and EV loss. A random river solves in about a second.'),
+        h('div', { class: 'row center' },
+          h('button', { class: 'primary', onclick: () => loadSpot('river') }, 'Random river · BTN vs BB'),
+          ...SPOT_PRESETS().slice(1).map((p, i) => h('button', { class: 'ghost', onclick: () => loadSpot(i + 1) }, p.name))),
+        h('p', { class: 'note' }, 'Or set up any spot in the Solver tab; the trainer uses whatever is loaded there.')));
       return;
     }
     clear(stage, h('p', { class: 'muted' }, 'Dealing…'));
@@ -109,22 +120,63 @@ export function trainerView(): HTMLElement {
         addStat({ t: Date.now(), mode: 'postflop', category, grade, evLoss: lossPct });
         showResult(grade, options, i, null, `EV loss: ${fmt(maxEV - options[i].ev, 2)} (${fmt(lossPct, 2)}% of pot)`);
       };
-      renderQuestion(`${STREET(nodeView.board.length)} · you are ${PLAYER(hero)} · pot ${fmt(nodeView.pot, 2)}`,
-        line.length ? line.join(' → ') : 'Start of the hand.', [COMBO_C1[k], COMBO_C2[k]], nodeView.board, options, answer);
+      const seats = session.positions;
+      const named = line.map((l) => l.replace(/^OOP/, seats[0]).replace(/^IP/, seats[1]));
+      renderQuestion(`${STREET(nodeView.board.length)} · you are ${seats[hero]} (${PLAYER(hero)}) · pot ${fmt(nodeView.pot, 2)} bb`,
+        named.length ? named.join(' → ') : `Start of the ${STREET(nodeView.board.length).toLowerCase()}.`,
+        postflopTable(nodeView, hero, [COMBO_C1[k], COMBO_C2[k]], named), options, answer);
       return;
     }
     clear(stage, h('p', { class: 'err' }, 'Could not find a decision for you in this tree. Try a tree with more betting.'));
   }
 
+  async function loadSpot(which: 'river' | number) {
+    const preset = SPOT_PRESETS()[which === 'river' ? 0 : which];
+    let board = preset.board;
+    if (which === 'river') {
+      const deck = [...Array(52).keys()];
+      for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; }
+      board = cardsToString(deck.slice(0, 5));
+    }
+    const cfg = presetConfig(preset, board);
+    clear(stage, h('div', { class: 'empty' }, h('h3', null, `Solving ${preset.name.split(' · ')[0].toLowerCase()} spot…`), h('p', { class: 'muted solve-progress' }, 'Building tree')));
+    session.set(false, null, NaN, undefined, 'trainer');
+    try {
+      await solverClient.request({ type: 'build', config: cfg, maxBytes: 1.5e9 });
+      const res = await solverClient.request({ type: 'solve', maxIter: 300, targetPct: 0.5 }, (pr) => {
+        const el = stage.querySelector('.solve-progress');
+        if (el) el.textContent = `Iteration ${pr.iteration} · exploitability ${pr.exploitabilityPct.toFixed(2)}% of pot`;
+      });
+      session.set(true, cfg, res.exploitabilityPct, preset.positions, 'trainer');
+      nextPostflop();
+    } catch (e) {
+      toast((e as Error).message, 'error');
+      session.set(false, null, NaN, undefined, 'trainer');
+    }
+  }
+
+  function postflopTable(v: NodeView, hero: number, heroCards: number[], line: string[]): TableState {
+    const cfg = session.config!, [oopSeat, ipSeat] = session.positions;
+    const heroSeat = hero === 0 ? oopSeat : ipSeat, villSeat = hero === 0 ? ipSeat : oopSeat;
+    const base = Math.min(v.invested[0], v.invested[1]);
+    const stackOf = (p: number) => cfg.effectiveStack - (v.invested[p] - cfg.startingPot / 2);
+    const lastBy = (seat: Seat) => [...line].reverse().find((l) => l.startsWith(seat + ' '))?.slice(seat.length + 1);
+    const seats: TableState['seats'] = {};
+    for (const s of SEATS) seats[s] = { status: 'folded', stack: 100 };
+    seats[heroSeat] = { status: 'hero', stack: stackOf(hero), bet: v.invested[hero] - base || undefined };
+    seats[villSeat] = { status: 'villain', stack: stackOf(1 - hero), bet: v.invested[1 - hero] - base || undefined, action: lastBy(villSeat) };
+    return { hero: heroSeat, seats, pot: 2 * base, board: v.board, heroCards, toAct: heroSeat };
+  }
+
   // ------------------------------------------------------------- shared
-  function renderQuestion(title: string, scenario: string, hand: number[], board: number[] | null,
+  function renderQuestion(title: string, scenario: string, table: TableState,
     options: { label: string; color: string }[], answer: (i: number) => void) {
-    const buttons = h('div', { class: 'actions' }, ...options.map((o, i) => h('button', { class: 'act', style: `--c:${o.color}`, onclick: () => answer(i) },
+    const buttons = h('div', { class: 'actions big' }, ...options.map((o, i) => h('button', { class: 'act', style: `--c:${o.color}`, onclick: () => answer(i) },
       h('span', null, o.label), h('kbd', null, String(i + 1)))));
+    const tableWrap = h('div', { class: 'table-wrap' });
+    tableWrap.append(renderTable(table));
     clear(stage, h('div', { class: 'q-title' }, title), h('div', { class: 'q-scenario' }, scenario),
-      board ? h('div', { class: 'board' }, ...board.map((c) => cardChip(c, 'lg'))) : null,
-      h('div', { class: 'hero-hand' }, ...hand.map((c) => cardChip(c, 'lg'))),
-      buttons, h('div', { class: 'q-result' }));
+      tableWrap, buttons, h('div', { class: 'q-result' }));
     keyHandler = (e) => { const i = Number(e.key) - 1; if (i >= 0 && i < options.length) answer(i); };
   }
 
@@ -169,11 +221,11 @@ export function trainerView(): HTMLElement {
     if ((e.target as HTMLElement).matches('input,textarea,select')) return;
     keyHandler?.(e);
   });
-  session.listeners.add(() => { if (mode === 'postflop') nextPostflop(); });
+  session.listeners.add(() => { if (mode === 'postflop' && session.source !== 'trainer') nextPostflop(); });
 
   renderMode(); nextPreflop(); renderStats();
   return h('section', { class: 'view trainer' },
-    h('div', { class: 'panel' }, h('div', { class: 'row' }, modeSeg, spotFilter), stage),
+    h('div', { class: 'panel' }, h('div', { class: 'row' }, modeSeg, spotFilter, newSpotBtn), stage),
     statsEl);
 }
 
