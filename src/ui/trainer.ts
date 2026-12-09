@@ -9,7 +9,8 @@ import { clear, fmt, h, pct, toast } from './dom';
 import { RangeGrid, heat } from './grid';
 import { equityClient, solverClient } from './client';
 import { PLAYER, STREET, actionColor, session } from './session';
-import { addStat, clearStats, getCharts, getStats, type DrillRecord, type Grade } from './store';
+import { addStat, clearStats, getCharts, getStats, onProgressChange, type DrillRecord, type Grade } from './store';
+import { progressNote } from './account';
 import { preflopFrames, preflopTable, renderTable, SEATS, type Seat, type TableState } from './table';
 import { ReviewQueue, explainPostflop, explainPreflop, getRating, rate, resetRating } from './coach';
 import { newHandId, saveHand, type HandRecord, type ReplayStep } from './history';
@@ -577,7 +578,7 @@ export function trainerView(): HTMLElement {
     const bar = (label: string, rs: DrillRecord[] | undefined) => h('div', { class: 'acc-row' }, h('span', null, label),
       h('div', { class: 'eq-bar' }, h('i', { style: `width:${rs?.length ? acc(rs) * 100 : 0}%;background:${heat(rs?.length ? acc(rs) : NaN, 1)}` })),
       h('b', null, rs?.length ? pct(acc(rs), 0) : '–'), h('span', { class: 'muted' }, rs?.length ? String(rs.length) : ''));
-    clear(statsEl, h('h3', null, 'Your progress'),
+    clear(statsEl, h('h3', null, 'Your progress'), h('p', { class: 'note progress-note' }, progressNote()),
       h('div', { class: 'stat-tiles four' },
         tile('Rating', String(rating.value)),
         tile('Hands', String(s.length)),
@@ -606,6 +607,7 @@ export function trainerView(): HTMLElement {
   });
   session.listeners.add(() => { if (mode === 'postflop' && session.source !== 'trainer') nextPostflop(); });
 
+  onProgressChange(() => renderStats());
   renderMode(); nextPreflop(); renderStats();
   return h('section', { class: 'view trainer' },
     h('div', { class: 'panel' }, h('div', { class: 'row wrap' }, modeSeg, spotFilter, pfPresetSel, newSpotBtn, fullToggle, h('span', { class: 'spacer' }), animToggle), stage),

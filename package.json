@@ -15,7 +15,8 @@
     "typecheck": "tsc",
     "test": "vitest run",
     "test:smoke": "playwright test",
-    "bench": "tsx scripts/bench.ts"
+    "bench": "tsx scripts/bench.ts",
+    "test:server": "node --test tests/server/*.test.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",

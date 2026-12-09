@@ -9,6 +9,7 @@ npm ci
 npm run dev              # Vite dev server
 npm run typecheck        # tsc
 npm test                 # vitest engine tests (tests/unit)
+npm run test:server      # node:test API tests for player accounts (tests/server)
 npm run build:web        # -> dist/web (multi-file)
 npm run build:offline    # -> dist/offline (single index.html, works from file://)
 pip install -r requirements-dev.txt && pytest   # build/release/policy tests
@@ -23,6 +24,7 @@ npm run bench            # solver timing for river/turn/flop spots
 - `src/ui/` — vanilla-TS views (preflop charts, solver, equity, trainer), `client.ts` talks to the worker.
 - `src/data/charts.ts` — starter preflop charts (hand-authored approximations, not solver output).
 - `src/index.html`, `src/about.mjs`, `src/app.css`, `src/public/whats-new.js` — template shell: version label, About and What's new.
+- `server.mjs` + `server/accounts.mjs` (SQLite accounts, email codes, saved stats) + `server/mailer.mjs` (dependency-free SMTP). `src/ui/account.ts` is the guest/sign-in UI; `src/ui/store.ts` switches where progress lives (local / guest session / player account). See `docs/PLAYER_ACCOUNTS.md`.
 - `scripts/build.mjs` — runs Vite (`vite.config.mjs`, mode = edition) and writes/embeds build info.
 
 ## Gotchas
@@ -30,6 +32,7 @@ npm run bench            # solver timing for river/turn/flop spots
 - The server sends `Content-Security-Policy: default-src 'self'`: no inline scripts/styles, no `blob:` workers in the web edition. Set styles via CSSOM (`el.style.cssText`), never `setAttribute('style')`. `client.ts` picks an inline (blob) worker only for the offline edition.
 - Workers build as `iife` (classic); module workers from blob/file URLs fail in some contexts.
 - Solver memory grows with boards × tree nodes × hands; the UI refuses trees over the memory limit. Flop trees must stay small.
+- Accounts need Node's built-in `node:sqlite` (Node ≥ 22.13; CI and the image use 24+/26). `MAIL_TRANSPORT=log` prints codes for local testing; never use it in production.
 - Engine changes need a passing `npm test`; the river toy-game test checks solver correctness against theory.
 
 ## Git workflow (applies to every change)
