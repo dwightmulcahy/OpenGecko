@@ -2,6 +2,7 @@
 import { hash32, newId, type Rng } from './rng';
 import { boardTexture, lineShape, madeHand, potOdds, stackBand, streetOfBoard, textureCode } from './features';
 import { retag } from './tagger';
+import { gradeRecord, normalizedLoss, toLegacy } from './grading';
 import type { ActionRecord, DecisionRecord, LegacyGrade, ScenarioKind, SpotFeatures, TrainingMode } from './types';
 
 export interface CaptureInput {
@@ -16,7 +17,8 @@ export interface CaptureInput {
   spot: Partial<SpotFeatures> & Pick<SpotFeatures, 'heroPos' | 'heroCards' | 'handClass'>;
   actions: ActionRecord[];
   chosen: number;
-  legacyGrade: LegacyGrade;
+  /** Overrides the derived legacy grade (tests); normally computed from the six-level grade. */
+  legacyGrade?: LegacyGrade;
   /** Pot (bb) used to normalise postflop EV loss; push/fold losses are already a pool share. */
   normPot?: number;
   decisionMs: number | null;
@@ -45,6 +47,17 @@ export function evLoss(actions: ActionRecord[], chosen: number): number | null {
 
 export function buildDecision(c: CaptureInput): DecisionRecord {
   const d = buildUntagged(c);
+  refreshDecision(d);
+  if (c.legacyGrade) d.legacyGrade = c.legacyGrade;
+  return d;
+}
+
+/** (Re)computes the grade and concept tags, e.g. after equity features arrive. */
+export function refreshDecision(d: DecisionRecord) {
+  if (d.migrated) return d;
+  const g = gradeRecord(d);
+  d.grade = g.grade;
+  d.legacyGrade = toLegacy(g.grade);
   retag(d, undefined, true);
   return d;
 }
@@ -54,10 +67,11 @@ function buildUntagged(c: CaptureInput): DecisionRecord {
   const street = c.spot.street ?? streetOfBoard(board);
   const potBb = c.spot.potBb ?? 0, facingBb = c.spot.facingBb ?? 0;
   const loss = evLoss(c.actions, c.chosen);
-  const norm = loss === null ? null : c.kind === 'pushfold' ? loss / 100 : c.normPot && c.normPot > 0 ? loss / c.normPot : null;
+  const players = c.spot.players ?? (c.kind === 'pushfold' ? 3 : 2);
+  const norm = normalizedLoss(c.kind, c.actions, c.chosen, { pot: c.normPot, players });
   const spot: SpotFeatures = {
     format: c.kind === 'pushfold' ? 'tournament' : 'cash',
-    street, villainPos: null, players: 2, effStackBb: 0, spr: null, line: [],
+    street, villainPos: null, players, effStackBb: 0, spr: null, line: [],
     texture: boardTexture(board), potOdds: potOdds(facingBb, potBb), madeHand: madeHand(c.spot.heroCards, board),
     heroEquity: null, rangeEquity: null, nutShare: null, comboVsClass: null,
     ...c.spot, board, potBb, facingBb,
@@ -65,7 +79,7 @@ function buildUntagged(c: CaptureInput): DecisionRecord {
   return {
     id: newId(c.rng, c.t), t: c.t ?? Date.now(), sessionId: c.sessionId, mode: c.mode ?? 'random', source: 'training',
     scenario: { kind: c.kind, key: c.key, familyKey: familyKey(c.kind, c.family), ...(c.variationOf ? { variationOf: c.variationOf } : {}) },
-    spot, actions: c.actions, chosen: c.chosen, evLossBb: loss, evLossNorm: norm, legacyGrade: c.legacyGrade,
+    spot, actions: c.actions, chosen: c.chosen, evLossBb: loss, evLossNorm: norm.loss, ...(norm.approx ? { evApprox: true as const } : {}), legacyGrade: c.legacyGrade ?? 'good',
     concepts: [], decisionMs: c.decisionMs, priorEncounters: c.priorEncounters, solver: c.solver,
   };
 }

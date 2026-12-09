@@ -8,6 +8,35 @@ export interface LearningConfig {
   /** Structured-log ring buffer size. */
   logSize: number;
   tagger: TaggerConfig;
+  grading: GradingConfig;
+  leaks: LeakConfig;
+}
+
+/** Grading thresholds (issue #18). Losses are normalised (share of pot / average stack). */
+export interface GradingConfig {
+  /** Base tolerance; the effective one is max(tolerance, 2 × exploitability). */
+  tolerance: number;
+  minor: number;
+  moderate: number;
+  major: number;
+  /** A chosen action the solver plays at least this often is acceptable. */
+  mixedFreq: number;
+  /** Exploitability (share of pot) above which decisions are unscorable. */
+  maxExploitability: number;
+  /** EV differences below this (share of pot) are solver noise. */
+  precision: number;
+  /** Preflop charts: frequency shortfall × this = approximate loss. */
+  chartLossScale: number;
+  nutEquity: number;
+  deadEquity: number;
+}
+
+/** Frequency-leak detection (issue #18). */
+export interface LeakConfig {
+  minSamples: number;
+  /** Minimum |player rate − solver rate|. */
+  minGap: number;
+  alpha: number;
 }
 
 /** Concept-tagger thresholds (issue #17). Frequencies and equities are 0–1. */
@@ -41,13 +70,22 @@ export const DEFAULTS: LearningConfig = {
     minWeight: 0.3, maxTags: 3, missLoss: 0.01, solverPlay: 0.6, blockerGap: 0.25, bluffEquity: 0.35, valueEquity: 0.6,
     sizeShare: 0.7, rangeGap: 0.1, nutGap: 0.08, lowSpr: 2.5, icmGap: 0.25, riskPremium: 0.05,
   },
+  grading: {
+    tolerance: 0.005, minor: 0.02, moderate: 0.05, major: 0.12, mixedFreq: 0.1, maxExploitability: 0.02,
+    precision: 1e-4, chartLossScale: 0.015, nutEquity: 0.99, deadEquity: 0.001,
+  },
+  leaks: { minSamples: 12, minGap: 0.15, alpha: 0.05 },
 };
 
 /** Fills gaps from DEFAULTS and clamps numbers to sane ranges. */
-export type LearningConfigInput = Partial<Omit<LearningConfig, 'tagger'>> & { tagger?: Partial<TaggerConfig> };
+export type LearningConfigInput = Partial<Omit<LearningConfig, 'tagger' | 'grading' | 'leaks'>> & {
+  tagger?: Partial<TaggerConfig>; grading?: Partial<GradingConfig>; leaks?: Partial<LeakConfig>;
+};
 
 export function resolveConfig(partial: LearningConfigInput = {}): LearningConfig {
-  const c = { ...DEFAULTS, ...partial, tagger: { ...DEFAULTS.tagger, ...partial.tagger } };
+  const c = {
+    ...DEFAULTS, ...partial, tagger: { ...DEFAULTS.tagger, ...partial.tagger }, grading: { ...DEFAULTS.grading, ...partial.grading }, leaks: { ...DEFAULTS.leaks, ...partial.leaks },
+  };
   const clamp = (x: unknown, lo: number, hi: number, d: number) => (typeof x === 'number' && Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d);
   c.maxDecisions = Math.round(clamp(c.maxDecisions, 100, 10_000, DEFAULTS.maxDecisions));
   c.logSize = Math.round(clamp(c.logSize, 10, 5000, DEFAULTS.logSize));

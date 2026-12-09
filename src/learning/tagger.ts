@@ -30,7 +30,7 @@ export function tagDecision(d: DecisionRecord, cfg: TaggerConfig = DEFAULTS.tagg
   const a = d.actions[d.chosen];
   const maxFreq = Math.max(...d.actions.map((x) => x.freq ?? 0));
   const chosenFreq = a.freq ?? 0;
-  const miss = d.evLossNorm !== null ? d.evLossNorm > cfg.missLoss && chosenFreq < 0.5 : chosenFreq < 0.15 && chosenFreq < maxFreq;
+  const miss = d.evLossNorm !== null && !d.evApprox ? d.evLossNorm > cfg.missLoss && chosenFreq < 0.5 : chosenFreq < 0.15 && chosenFreq < maxFreq;
   const ctx: Ctx = {
     d, cfg, a, miss,
     folded: a.kind === 'fold', aggressive: AGG.has(a.kind), passive: a.kind === 'check' || a.kind === 'call' || a.kind === 'fold',

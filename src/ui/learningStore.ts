@@ -3,6 +3,7 @@
 import { appendDecision, loadProfile, patchDecision, priorEncounters, serializeProfile } from '../learning/profile';
 import { learningLog } from '../learning/log';
 import { retag } from '../learning/tagger';
+import { refreshDecision } from '../learning/capture';
 import type { DecisionRecord, LearningProfile } from '../learning/types';
 import type { ProgressMode } from './store';
 
@@ -66,7 +67,7 @@ export function recordDecision(d: DecisionRecord) { appendDecision(profile, d); 
 export function patchRecordedDecision(id: string, patch: Parameters<typeof patchDecision>[2]) {
   if (patchDecision(profile, id, patch)) {
     const d = profile.decisions.find((x) => x.id === id)!;
-    retag(d, undefined, true); // equity features can change the tags
+    refreshDecision(d); // equity features can change the grade and the tags
     learningLog.emit('decision.patched', { id, fields: Object.keys(patch.spot ?? patch), concepts: d.concepts.map((t) => t.id) });
     persist();
   }
