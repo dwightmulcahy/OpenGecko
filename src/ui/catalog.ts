@@ -38,3 +38,18 @@ export function postflopEntries(boardLength: number | null): CatalogEntry[] {
       concepts: [...FIRST, ...(st === 'flop' ? ['post.cbet'] : ['post.turn_river_aggr'])], difficulty: STREET_DIFF[st], label: `${st} checked to / first in` },
   ] as CatalogEntry[]);
 }
+
+/** Range painting and frequency estimation entries (issue #27): chart spots, plus the loaded tree's first decision. */
+export function rangeDrillEntries(charts: ChartSpot[], tree: { street: Street } | null): CatalogEntry[] {
+  const conceptOf = (s: ChartSpot) => (s.id.startsWith('rfi-') ? 'pf.open_range' : s.hero === 'SB' || s.hero === 'BB' ? 'pf.blind_defense' : 'pf.call_vs_open');
+  const pre = charts.flatMap((s) => [
+    { id: `range:${s.id}`, kind: 'range', format: 'cash', street: 'preflop', position: s.hero, concepts: [conceptOf(s)], difficulty: 0.5, label: `Paint: ${s.name}` },
+    { id: `freq:${s.id}`, kind: 'frequency', format: 'cash', street: 'preflop', position: s.hero, concepts: [conceptOf(s)], difficulty: 0.45, label: `How often: ${s.name}` },
+  ] as CatalogEntry[]);
+  if (!tree) return pre;
+  const concepts = tree.street === 'flop' ? ['post.cbet'] : ['post.value_bet', 'post.bluff_select'];
+  return [...pre,
+    { id: 'range:tree', kind: 'range', format: 'cash', street: tree.street, concepts, difficulty: 0.7, label: 'Paint the betting range' },
+    { id: 'freq:tree', kind: 'frequency', format: 'cash', street: tree.street, concepts, difficulty: 0.6, label: 'How often does the range bet' },
+  ];
+}

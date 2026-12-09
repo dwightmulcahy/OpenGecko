@@ -177,3 +177,27 @@ test('confidence rating comes before the verdict and is stored', async ({ page }
   expect(d.confidence).toBe(3);
   expect(typeof d.decisionMs).toBe('number');
 });
+
+test('range painting and frequency drills grade and record', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Random', exact: true }).click();
+  await page.getByLabel('Drill').selectOption('range');
+  for (let i = 0; i < 6; i++) {
+    const paint = page.locator('.paint-drill .grid13');
+    const slider = page.getByLabel('Your estimate (%)');
+    await expect(paint.or(slider)).toBeVisible({ timeout: 30_000 });
+    if (await paint.isVisible()) {
+      await paint.locator('.cell').first().click();
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press(' ');
+    } else {
+      await slider.fill('40');
+    }
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.verdict')).toBeVisible();
+    await page.keyboard.press('Enter');
+  }
+  const kinds = await page.evaluate(() => JSON.parse(localStorage.getItem('opengecko.learning.v1')).decisions.map((d) => d.scenario.kind));
+  expect(kinds.every((k) => k === 'range' || k === 'frequency')).toBe(true);
+  expect(kinds).toHaveLength(6);
+});

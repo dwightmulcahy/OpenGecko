@@ -1,5 +1,5 @@
 import { CLASS_COMBOS, COMBO_C1, COMBO_C2, NUM_COMBOS, cardToString, cardsToString, classOfCombo, className } from '../engine/cards';
-import { evaluate } from '../engine/evaluator';
+import { categoryOf, evaluate } from '../engine/evaluator';
 import { emptyRange } from '../engine/range';
 import type { NodeView } from '../engine/worker';
 import type { EquityResult } from '../engine/equity';
@@ -16,7 +16,7 @@ import { explainPostflop, explainPreflop, getRating, rate, resetRating } from '.
 import { newHandId, saveHand, type HandRecord, type ReplayStep } from './history';
 import { historyView } from './replayView';
 import { PF_NODE_INFO, type PFNode, type PFResult } from '../engine/pushfold';
-import { GRADE_LABEL } from '../learning/grading';
+import { GRADE_LABEL, toLegacy } from '../learning/grading';
 import { buildFeedback, type DetailLevel, type StackFlipInput } from '../learning/feedback';
 import { CONFIDENCE_LABEL, whyNote, whyQuestion, type WhyQuestion } from '../learning/metacognition';
 import { detectPatterns, nextPattern } from '../learning/patterns';
@@ -28,10 +28,11 @@ import { challengeLevel, conceptViews, historyOf, pick, reviewTargets, type Cata
 import { detectLeaks } from '../learning/leaks';
 import { learningLog } from '../learning/log';
 import { CONCEPTS, CONCEPT_BY_ID } from '../learning/concepts';
-import { postflopEntries, preflopEntries, pushfoldEntries } from './catalog';
+import { postflopEntries, preflopEntries, pushfoldEntries, rangeDrillEntries } from './catalog';
+import { classTruth, frequencyTruth, gradeFrequency, groupBreakdown, scorePaint } from '../learning/rangedrills';
 import { progressView } from './progress';
 import { buildDecision, comboVsClass, configHash, familyKey, nutShare, postflopFamily, pushfoldFamily } from '../learning/capture';
-import type { ActionRecord, DecisionRecord, ReviewItem, ScenarioKind, TrainingMode } from '../learning/types';
+import type { ActionRecord, DecisionRecord, Grade as Grade6, ReviewItem, ScenarioKind, Street, TrainingMode } from '../learning/types';
 import { riskPremium } from '../learning/features';
 import { clearSchedule, combosOfClass, dueReviews, encountersOf, getLearningProfile, patchRecordedDecision, recordDecision, scheduledCount, selectionWeights, sessionId } from './learningStore';
 import { PF_PRESETS, PF_SEATS, explainPushFold, pfFrames, pickClass, randomScenario, scenarioForFamily } from './pushfold';
@@ -97,7 +98,7 @@ export function trainerView(): HTMLElement {
   const PREF_KEY = 'opengecko.trainer.v1';
   const prefs = (() => { try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') as Record<string, string>; } catch { return {}; } })();
   let mode: TrainingMode | 'history' | 'progress' = (MODES.some(([m]) => m === prefs.mode) ? prefs.mode : 'adaptive') as TrainingMode | 'history' | 'progress';
-  let drill = (['any', 'preflop', 'postflop', 'pushfold'].includes(prefs.drill) ? prefs.drill : 'any') as 'any' | ScenarioKind;
+  let drill = (['any', 'preflop', 'postflop', 'pushfold', 'range'].includes(prefs.drill) ? prefs.drill : 'any') as 'any' | ScenarioKind;
   let format = (['any', 'cash', 'tournament'].includes(prefs.format) ? prefs.format : 'any') as 'any' | 'cash' | 'tournament';
   let focus = prefs.focus || 'post.pot_odds';
   let feedbackLevel = (['short', 'standard', 'full'].includes(prefs.feedback) ? prefs.feedback : 'standard') as DetailLevel;
@@ -140,7 +141,7 @@ export function trainerView(): HTMLElement {
   const treeKey = () => (session.config ? `${cardsToString(session.config.board)}|${session.config.startingPot}|${session.config.effectiveStack}` : '');
 
   const drillSel = h('select', { 'aria-label': 'Drill', onchange: (e: Event) => { drill = (e.target as HTMLSelectElement).value as typeof drill; savePrefs(); renderMode(); next(); } },
-    ...([['any', 'All drills'], ['preflop', 'Preflop'], ['postflop', 'Postflop'], ['pushfold', 'Push/fold (ICM)']] as const).map(([v, l]) => h('option', { value: v, selected: drill === v }, l)));
+    ...([['any', 'All drills'], ['preflop', 'Preflop'], ['postflop', 'Postflop'], ['pushfold', 'Push/fold (ICM)'], ['range', 'Range drills']] as const).map(([v, l]) => h('option', { value: v, selected: drill === v }, l)));
   const formatSel = h('select', { 'aria-label': 'Format', onchange: (e: Event) => { format = (e.target as HTMLSelectElement).value as typeof format; savePrefs(); next(); } },
     ...([['any', 'Any format'], ['cash', 'Cash'], ['tournament', 'Tournament']] as const).map(([v, l]) => h('option', { value: v, selected: format === v }, l)));
   const conceptSel = h('select', { 'aria-label': 'Concept', onchange: (e: Event) => { focus = (e.target as HTMLSelectElement).value; savePrefs(); next(); } },
@@ -170,7 +171,7 @@ export function trainerView(): HTMLElement {
   /** The running assessment: 30 held-out, never-seen spots, stratified by concept importance. */
   let assess: { id: string; plan: CatalogEntry[]; i: number; skipped: number } | null = null;
   function startAssessment() {
-    const cat = catalog().filter((e) => e.kind !== 'postflop' || session.solved);
+    const cat = catalog().filter((e) => (e.kind !== 'postflop' || session.solved) && e.kind !== 'range' && e.kind !== 'frequency');
     assess = { id: `a${Date.now().toString(36)}`, plan: planAssessment(cat, Math.random), i: 0, skipped: 0 };
     learningLog.emit('assessment.start', { id: assess.id, planned: assess.plan.length });
   }
@@ -192,7 +193,7 @@ export function trainerView(): HTMLElement {
   function assessmentSkip(): unknown {
     if (!assess) return;
     assess.skipped++;
-    const pool = catalog().filter((e) => e.kind !== 'postflop');
+    const pool = catalog().filter((e) => e.kind === 'preflop' || e.kind === 'pushfold');
     if (assess.skipped <= 40 && pool.length) assess.plan.push(pool[Math.floor(Math.random() * pool.length)]);
     return assessmentNext();
   }
@@ -233,22 +234,23 @@ export function trainerView(): HTMLElement {
       ...(session.solved || drill === 'postflop' || getLearningProfile().decisions.length >= 10
         ? postflopEntries(session.solved && session.config ? session.config.board.length : null) : []),
       ...pushfoldEntries(drill === 'pushfold' ? pfPresetSel.value : ''),
+      ...rangeDrillEntries(spot ? [spot] : charts, session.solved && session.config ? { street: streetOf(session.config.board)!.toLowerCase() as Street } : null),
     ];
   }
 
   /** Asks the selector what to practise next and hands it to the matching drill generator. */
-  function nextSelected() {
+  function nextSelected(): unknown {
     served = null;
     const prof = getLearningProfile(), now = Date.now();
     const m = mode as TrainingMode;
     const leaks = detectLeaks(prof.decisions);
     const p = pick({
-      mode: m, format, kind: drill, focusConcept: focus,
+      mode: m, format, kind: drill === 'range' ? 'any' : drill, focusConcept: focus,
       concepts: conceptViews(prof, now, undefined, leaks), history: historyOf(prof.decisions),
       weights: selectionWeights(leaks),
       challengeLevel: m === 'challenge' ? challengeLevel(prof.decisions) : undefined,
       reviewTargets: m === 'review' ? reviewTargets(prof, now) : undefined,
-    }, catalog(), undefined, Math.random);
+    }, catalog().filter((e) => drill !== 'range' || e.kind === 'range' || e.kind === 'frequency'), undefined, Math.random);
     currentPick = p;
     if (!p) {
       clear(stage, h('div', { class: 'empty' }, h('h3', null, 'Nothing to practise with these filters'),
@@ -259,6 +261,7 @@ export function trainerView(): HTMLElement {
       weights: p.debug.weights, top: p.debug.candidates.map((c) => ({ concept: c.concept, priority: +c.priority.toFixed(3), terms: c.terms })) });
     if (p.entry.kind === 'preflop') return nextPreflop();
     if (p.entry.kind === 'pushfold') return nextPushFold();
+    if (p.entry.kind === 'range' || p.entry.kind === 'frequency') return nextRangeDrill(p.entry);
     if (!session.solved) {
       if (mode === 'random' && drill === 'postflop') return nextPostflop(); // explicit postflop drills keep the spot picker
       return loadSpot('river');
@@ -1018,6 +1021,123 @@ export function trainerView(): HTMLElement {
         ...leaks.map(([name, rs]) => h('tr', null, h('td', null, name), h('td', null, String(rs.length)), h('td', null, pct(acc(rs), 0)), h('td', null, Number.isFinite(lossOf(rs)) ? fmt(lossOf(rs), 2) + '%' : '–'))))
         : h('p', { class: 'muted' }, 'Play at least 3 hands in a spot to see your weakest areas.'),
       s.length ? h('button', { class: 'ghost sm', onclick: () => { clearStats(); resetRating(); clearSchedule(); renderStats(); } }, 'Reset progress') : null);
+  }
+
+  // ---------------------------------------------------- range painting / frequency estimation (issue #27)
+  /** The question for a range drill: per-hand strategy, reach and the actions asked about. */
+  async function rangeDrillSpec(entry: CatalogEntry) {
+    if (entry.id.endsWith(':tree')) {
+      const v = await node([]);
+      if (v.kind !== 'action' || !v.strategy) return null;
+      const n = v.hands[v.player].length;
+      const strategy = v.actions.map((_, ai) => v.strategy!.subarray(ai * n, (ai + 1) * n));
+      const pick = v.actions.map((a, ai) => (a.kind === 'bet' || a.kind === 'raise' || a.kind === 'allin' ? ai : -1)).filter((x) => x >= 0);
+      if (!pick.length) return null;
+      const board = v.board, hands = v.hands[v.player];
+      const groupOf = (j: number) => {
+        const cat = categoryOf(evaluate([COMBO_C1[hands[j]], COMBO_C2[hands[j]], ...board]));
+        return ['High card'].includes(cat) ? 'Air / draws' : cat === 'Pair' ? 'One pair' : 'Two pair or better';
+      };
+      const who = seatOf(v.player), st = streetOf(board)!;
+      return { strategy, reach: v.reach[v.player], hands, pick, groupOf, family: `tree:${treeKey()}`, key: `tree:${treeKey()}:${entry.kind}`,
+        heroPos: who, street: st.toLowerCase() as Street, board,
+        paint: `Paint the hands ${who} bets on this ${st.toLowerCase()} (${cardsToString(board)})`, ask: `How often does ${who} bet the whole range on this ${st.toLowerCase()} (${cardsToString(board)})?` };
+    }
+    const spot = getCharts().find((s) => `${entry.kind === 'range' ? 'range' : 'freq'}:${s.id}` === entry.id);
+    if (!spot) return null;
+    const res = resolveSpot(spot);
+    const strategy = [...res.actions, res.fold];
+    const rfi = !spot.villain;
+    const threebetOnly = !rfi && Math.random() < 0.35;
+    const pick = rfi ? [0] : threebetOnly ? [0] : spot.actions.map((_, i) => i);
+    const verb = rfi ? 'opens' : threebetOnly ? '3-bets' : 'continues (3-bets or calls)';
+    const groupOf = (j: number) => { const [r, c] = classOfCombo(j); return r === c ? 'Pairs' : r < c ? 'Suited' : 'Offsuit'; };
+    const vs = spot.villain ? ` vs a ${spot.villain} open` : '';
+    return { strategy, reach: new Float32Array(NUM_COMBOS).fill(1), hands: undefined, pick, groupOf, family: `${spot.id}:${pick.join('')}`, key: `${spot.id}:${pick.join('')}:${entry.kind}`,
+      heroPos: spot.hero, street: 'preflop' as Street, board: [] as number[],
+      paint: `Paint the hands the ${spot.hero} ${verb}${vs}`, ask: `How often does the ${spot.hero} ${verb.replace(' (3-bets or calls)', '')}${vs}?` };
+  }
+
+  async function nextRangeDrill(entry: CatalogEntry): Promise<unknown> {
+    hand = null;
+    const spec = await rangeDrillSpec(entry);
+    if (!spec) return nextSelected();
+    const token = ++questionSeq;
+    readyAt = performance.now();
+    const res = h('div', { class: 'q-result' });
+    const finish = (grade: Grade6, extra: { truth: number; estimate?: number }, body: (Node | null)[]) => {
+      if (token !== questionSeq) return;
+      const d = capture(() => ({
+        kind: entry.kind, sessionId, mode: trainingMode(), selection: selection(), key: spec.key, family: [spec.family],
+        spot: { heroPos: spec.heroPos, heroCards: [], handClass: '', street: spec.street, board: spec.board },
+        actions: [], chosen: -1, grade, concepts: entry.concepts.map((id, k) => ({ id, weight: 0.3, evidence: `${entry.kind === 'range' ? 'range painting' : 'frequency estimate'}: truth ${pct(extra.truth, 0)}`, primary: k === 0 })),
+        decisionMs: decisionMs(), priorEncounters: encountersOf(familyKey(entry.kind, [spec.family])), solver: { engine: spec.board.length ? 'dcfr' : 'chart', version: '1', configHash: configHash(spec.family) },
+      }));
+      record({ t: Date.now(), mode: spec.board.length ? 'postflop' : 'preflop', category: entry.label, grade: toLegacy(grade), evLoss: NaN, street: (spec.street[0].toUpperCase() + spec.street.slice(1)) as DrillRecord['street'], position: spec.heroPos });
+      clear(res, h('div', { class: 'verdict-row' }, h('div', { class: `verdict v-${toLegacy(grade)}` }, GRADE_LABEL[grade]),
+        h('span', { class: `rating-delta ${lastDelta >= 0 ? 'up' : 'down'}` }, `${lastDelta >= 0 ? '+' : ''}${lastDelta} rating`)), ...body,
+        h('button', { class: 'primary', onclick: () => next() }, 'Next ⏎'));
+      keyHandler = (e) => { if (e.key === 'Enter') { e.preventDefault(); next(); } };
+      void d;
+      renderStats();
+    };
+    if (entry.kind === 'frequency') {
+      const truth = frequencyTruth(spec.strategy, spec.reach, spec.pick);
+      const out = h('b', null, '50%');
+      const slider = h('input', { type: 'range', min: '0', max: '100', value: '50', 'aria-label': 'Your estimate (%)', oninput: () => { out.textContent = `${slider.value}%`; },
+        onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter') { e.preventDefault(); if (!slider.disabled) submit(); else next(); } } }) as HTMLInputElement;
+      const submit = () => {
+        const est = Number(slider.value) / 100, g = gradeFrequency(est, truth);
+        slider.disabled = true; submitBtn.disabled = true;
+        const groups = groupBreakdown(spec.strategy, spec.reach, spec.pick, spec.groupOf);
+        finish(g.grade, { truth, estimate: est }, [
+          h('p', null, `Solver: ${pct(truth, 0)}. You said ${pct(est, 0)} (${g.errorPts.toFixed(0)} points off).`),
+          h('table', { class: 'combo-table' }, h('tr', null, h('th', null, 'Hands'), h('th', null, 'Share of range'), h('th', null, 'Frequency')),
+            ...groups.map((x) => h('tr', null, h('td', null, x.group), h('td', null, pct(x.share, 0)), h('td', null, pct(x.freq, 0))))),
+        ]);
+      };
+      const submitBtn = h('button', { class: 'primary', onclick: submit }, 'Submit ⏎');
+      clear(stage, h('div', { class: 'q-head' }, h('div', { class: 'review-badge slot-hidden' }, ''), h('div', { class: 'q-title' }, entry.label)),
+        h('div', { class: 'q-prompt live' }, spec.ask), h('div', { class: 'freq-drill row' }, slider, out, submitBtn), res);
+      keyHandler = (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); submit(); }
+        else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { slider.value = String(Number(slider.value) + (e.key === 'ArrowLeft' ? -5 : 5)); out.textContent = `${slider.value}%`; }
+      };
+      return;
+    }
+    // range painting: click/drag (touch works too) or arrow keys + Space; Enter submits
+    const painted = new Uint8Array(169);
+    let paintValue = 1, cursor = 0;
+    const grid = new RangeGrid({ onPaint: (r, c, first) => { const i = r * 13 + c; if (first) paintValue = painted[i] ? 0 : 1; painted[i] = paintValue; draw(); } });
+    const draw = () => grid.render((r, c) => ({ bars: painted[r * 13 + c] ? [{ color: ACTION_COLORS.raise, frac: 1 }] : [] }));
+    draw();
+    const submit = () => {
+      const truth = classTruth(spec.strategy, spec.reach, spec.pick, spec.hands);
+      const sc = scorePaint(painted, truth);
+      submitBtn.disabled = true;
+      const view = new RangeGrid();
+      const COLORS: Record<string, string> = { correct: 'rgba(48,164,108,.55)', include: 'rgba(255,197,61,.6)', exclude: 'rgba(229,72,77,.6)', mixed: 'rgba(255,255,255,.18)', none: '' };
+      view.render((r, c) => ({ bg: COLORS[sc.diff[r * 13 + c]], bars: Number.isFinite(truth[r * 13 + c]) ? [{ color: 'rgba(255,255,255,.35)', frac: truth[r * 13 + c] }] : [] }));
+      finish(sc.grade, { truth: frequencyTruth(spec.strategy, spec.reach, spec.pick) }, [
+        h('p', null, `Overlap ${pct(sc.score, 0)} · ${sc.extra} combos included that should be out · ${sc.missing} combos missing.`),
+        h('div', { class: 'legend' }, h('span', { style: 'color:#30a46c' }, '■ correct'), h('span', { style: 'color:#ffc53d' }, '■ should include'), h('span', { style: 'color:#e5484d' }, '■ should exclude'), h('span', null, '■ mixed (either is fine)')),
+        h('div', { class: 'grid-wrap small' }, view.el),
+        sc.worst.length ? h('p', { class: 'muted' }, `Biggest misses: ${sc.worst.map((w) => `${className(Math.floor(w.cls / 13), w.cls % 13)} (${w.kind === 'include' ? 'should include' : 'should exclude'})`).join(', ')}`) : null,
+      ]);
+    };
+    const submitBtn = h('button', { class: 'primary', onclick: submit }, 'Submit ⏎');
+    clear(stage, h('div', { class: 'q-head' }, h('div', { class: 'review-badge slot-hidden' }, ''), h('div', { class: 'q-title' }, entry.label)),
+      h('div', { class: 'q-prompt live' }, spec.paint),
+      h('div', { class: 'grid-wrap paint-drill' }, grid.el),
+      h('div', { class: 'row' }, h('button', { class: 'ghost sm', onclick: () => { painted.fill(0); draw(); } }, 'Clear'), submitBtn,
+        h('span', { class: 'muted' }, 'Drag to paint · arrows + Space with the keyboard')), res);
+    grid.select(0, 0);
+    keyHandler = (e) => {
+      const moves: Record<string, number> = { ArrowUp: -13, ArrowDown: 13, ArrowLeft: -1, ArrowRight: 1 };
+      if (e.key in moves) { e.preventDefault(); cursor = Math.min(168, Math.max(0, cursor + moves[e.key])); grid.select(Math.floor(cursor / 13), cursor % 13); }
+      else if (e.key === ' ') { e.preventDefault(); painted[cursor] = painted[cursor] ? 0 : 1; draw(); }
+      else if (e.key === 'Enter') { e.preventDefault(); submit(); }
+    };
   }
 
   /** Data-backed feedback (concept evidence, what would change it) and at most one recurring pattern. */
