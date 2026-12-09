@@ -20,6 +20,9 @@ import { GRADE_LABEL, toLegacy } from '../learning/grading';
 import { buildFeedback, type DetailLevel, type StackFlipInput } from '../learning/feedback';
 import { CONFIDENCE_LABEL, whyNote, whyQuestion, type WhyQuestion } from '../learning/metacognition';
 import { detectPatterns, nextPattern } from '../learning/patterns';
+import { computeAllMastery, type Mastery } from '../learning/mastery';
+import { dueItems } from '../learning/scheduler';
+import { WARMUP_WEIGHTS, hintFor, phaseOf, sessionSummary, stageOf, unseenConcept, type HintInput, type Phase, type Stage } from '../learning/sessions';
 import { allowedFor, assessmentDue, assessmentResults, isHeldOut, pickFamily, planAssessment, seenFamilies, trainingVsUnseen, transferGaps } from '../learning/assessment';
 import { stackBand } from '../learning/features';
 import { boardForTexture, generateValidated, holds, preflopScenario, preflopVariation, pushfoldClass, pushfoldParams, sampleKind } from '../learning/variation';
@@ -103,10 +106,18 @@ export function trainerView(): HTMLElement {
   let focus = prefs.focus || 'post.pot_odds';
   let feedbackLevel = (['short', 'standard', 'full'].includes(prefs.feedback) ? prefs.feedback : 'standard') as DetailLevel;
   let confidenceOn = prefs.confidence !== 'off';
+  let sessionsOn = prefs.sessions !== 'off';
+  let sessionSize = [10, 20, 30, 50].includes(Number(prefs.sessionSize)) ? Number(prefs.sessionSize) : 20;
   let whyOn = prefs.why !== 'off';
-  const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify({ mode, drill, format, focus, feedback: feedbackLevel, confidence: confidenceOn ? 'on' : 'off', why: whyOn ? 'on' : 'off' })); } catch { /* ignore */ } };
+  const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify({ mode, drill, format, focus, feedback: feedbackLevel, confidence: confidenceOn ? 'on' : 'off', why: whyOn ? 'on' : 'off', sessions: sessionsOn ? 'on' : 'off', sessionSize })); } catch { /* ignore */ } };
   /** The selector's current pick; drill generators aim at it. */
   let currentPick: Pick | null = null;
+  /** Structured session (issue #28): adaptive mode only. */
+  let sess: { id: string; size: number; count: number; before: Map<string, Mastery> } | null = null;
+  /** Learning stage of the current pick's concept, and the hint data for the question being shown. */
+  let stageNow: Stage = 'independent';
+  let hintInput: HintInput | null = null;
+  let hintUsed = false;
   let pendingQ: { title: string; scenario: string; table: TableState } | null = null;
   let questionSeq = 0;
   const ANIM_KEY = 'opengecko.animate.v1';
@@ -126,7 +137,18 @@ export function trainerView(): HTMLElement {
   const actionsOf = (opts: Option[]): ActionRecord[] => opts.map((o) => ({ label: o.label, kind: o.kind, freq: Number.isFinite(o.freq) ? o.freq : null, ev: Number.isFinite(o.ev) ? o.ev : null }));
   /** Records a learning-engine decision; never lets a capture bug break the drill. */
   const capture = (build: () => Parameters<typeof buildDecision>[0]) => {
-    try { const d = buildDecision(build()); recordDecision(d); return d; } catch (e) { console.warn('learning capture failed', e); return null; }
+    try {
+      const input = build();
+      if (sess && mode === 'adaptive' && input.source !== 'assessment') { input.sessionId = sess.id; sess.count++; }
+      if (hintUsed) input.hint = true;
+      if (stageNow === 'worked' && input.source !== 'assessment') {
+        input.worked = true;
+        const st = getLearningProfile().settings as { workedShown?: Record<string, boolean> };
+        if (currentPick) st.workedShown = { ...st.workedShown, [currentPick.concept]: true };
+        learningLog.emit('stage.worked_shown', { concept: currentPick?.concept });
+      }
+      const d = buildDecision(input); recordDecision(d); return d;
+    } catch (e) { console.warn('learning capture failed', e); return null; }
   };
   const stage = h('div', { class: 'drill' });
   const statsEl = h('div', { class: 'panel stats' });
@@ -153,6 +175,9 @@ export function trainerView(): HTMLElement {
   const toggle = (label: string, title: string, get: () => boolean, set: (v: boolean) => void) => h('label', { class: 'toggle', title },
     h('input', { type: 'checkbox', checked: get(), onchange: (e: Event) => { set((e.target as HTMLInputElement).checked); savePrefs(); } }), ' ' + label);
   const confToggle = toggle('Rate confidence', 'Say how sure you are before seeing the answer', () => confidenceOn, (v) => { confidenceOn = v; });
+  const sessionToggle = toggle('Sessions', 'Adaptive mode in sessions: warm-up, main block, close, then a summary', () => sessionsOn, (v) => { sessionsOn = v; sess = null; });
+  const sizeSel = h('select', { 'aria-label': 'Session length', onchange: (e: Event) => { sessionSize = Number((e.target as HTMLSelectElement).value); if (sess) sess.size = sessionSize; savePrefs(); } },
+    ...[10, 20, 30, 50].map((n) => h('option', { value: String(n), selected: sessionSize === n }, `${n} hands`)));
   const whyToggle = toggle('Why questions', 'Sometimes answer why before you act (postflop)', () => whyOn, (v) => { whyOn = v; });
 
   function renderMode() {
@@ -166,6 +191,27 @@ export function trainerView(): HTMLElement {
     clear(spotFilter, h('option', { value: '' }, 'All spots'), ...getCharts().map((s, i) => h('option', { value: String(i) }, s.name)));
   }
   const next = () => (mode === 'history' ? showHistory() : mode === 'progress' ? showProgress() : mode === 'assessment' ? assessmentNext() : fullHand && drill === 'postflop' ? nextPostflop() : nextSelected());
+
+  /** End of a structured session: summary, then the next session. */
+  function showSessionSummary() {
+    const s = sess!;
+    const prof = getLearningProfile(), now = Date.now();
+    const mine = prof.decisions.filter((d) => d.sessionId === s.id);
+    const sum = sessionSummary(mine, s.before, computeAllMastery(prof.decisions, { now }), prof, now);
+    learningLog.emit('session.done', { id: s.id, decisions: sum.decisions, accuracy: sum.accuracy });
+    keyHandler = (e) => { if (e.key === 'Enter') { e.preventDefault(); sess = null; next(); } };
+    clear(stage, h('div', { class: 'session-summary' },
+      h('h3', null, 'Session complete'),
+      h('div', { class: 'stat-tiles four' },
+        tile('Hands', String(sum.decisions)), tile('Accuracy', pct(sum.accuracy, 0)),
+        tile('EV loss / hand', sum.loss === null ? '–' : `${(sum.loss * 100).toFixed(1)}%`), tile('Next reviews', sum.nextReview.replace(/^next review /, ''))),
+      sum.moved.length ? h('div', null, h('h4', null, 'Concepts that moved'), ...sum.moved.map((m) => h('div', { class: 'acc-row' }, h('span', null, m.name),
+        h('b', null, `${Math.round(m.before)} → ${Math.round(m.after)}`), h('span', { class: 'muted' }, `confidence ${pct(m.confidence, 0)}`)))) : null,
+      sum.mistakes.length ? h('div', null, h('h4', null, 'Worth reviewing'), h('ul', { class: 'explain' }, ...sum.mistakes.map((x) => h('li', null, `${x.text} (${GRADE_LABEL[x.grade as Grade6]})`)))) : null,
+      sum.focus ? h('p', { class: 'pattern' }, h('b', null, 'Focus next: '), sum.focus) : null,
+      h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => { sess = null; next(); } }, 'Next session ⏎'))));
+    renderStats();
+  }
 
   // ------------------------------------------------------------ assessment (issue #23)
   /** The running assessment: 30 held-out, never-seen spots, stratified by concept importance. */
@@ -242,16 +288,40 @@ export function trainerView(): HTMLElement {
   function nextSelected(): unknown {
     served = null;
     const prof = getLearningProfile(), now = Date.now();
-    const m = mode as TrainingMode;
+    let m = mode as TrainingMode;
     const leaks = detectLeaks(prof.decisions);
+    const views = conceptViews(prof, now, undefined, leaks);
+    const cat = catalog().filter((e) => drill !== 'range' || e.kind === 'range' || e.kind === 'frequency');
+    const worked = ((prof.settings as { workedShown?: Record<string, boolean> }).workedShown ??= {});
+    // structured sessions: warm-up → main → close (due reviews, then one new concept as a worked example) → summary
+    let phase: Phase = 'main', weights = selectionWeights(leaks), focusConcept = focus, targets: ReturnType<typeof reviewTargets> | undefined;
+    if (m === 'adaptive' && sessionsOn) {
+      if (!sess) sess = { id: `${sessionId}-${Date.now().toString(36)}`, size: sessionSize, count: 0, before: computeAllMastery(prof.decisions, { now, leaks }) };
+      if (sess.count >= sess.size) return showSessionSummary();
+      phase = phaseOf(sess.count, sess.size);
+      if (phase === 'warmup') weights = WARMUP_WEIGHTS;
+      if (phase === 'close-review') {
+        const due = new Set(dueItems(prof, now).map((it) => it.key));
+        targets = reviewTargets(prof, now).filter((t) => due.has(`${t.concept}|${t.familyKey}`));
+        if (targets.length) m = 'review';
+      }
+      if (phase === 'close-new') {
+        const usable = cat.filter((e) => (drill === 'any' || drill === 'range' || e.kind === drill) && (format === 'any' || e.format === format));
+        const c = unseenConcept([...new Set(usable.flatMap((e) => e.concepts))].filter((x) => x !== 'pf.4bet'), views, worked);
+        if (c) { m = 'concept'; focusConcept = c; }
+      }
+    }
     const p = pick({
-      mode: m, format, kind: drill === 'range' ? 'any' : drill, focusConcept: focus,
-      concepts: conceptViews(prof, now, undefined, leaks), history: historyOf(prof.decisions),
-      weights: selectionWeights(leaks),
+      mode: m, format, kind: drill === 'range' ? 'any' : drill, focusConcept,
+      concepts: views, history: historyOf(prof.decisions), weights,
       challengeLevel: m === 'challenge' ? challengeLevel(prof.decisions) : undefined,
-      reviewTargets: m === 'review' ? reviewTargets(prof, now) : undefined,
-    }, catalog().filter((e) => drill !== 'range' || e.kind === 'range' || e.kind === 'frequency'), undefined, Math.random);
+      reviewTargets: m === 'review' ? targets ?? reviewTargets(prof, now) : undefined,
+    }, cat, undefined, Math.random);
     currentPick = p;
+    // worked example → hints → independent (not in Random, Review, Challenge or Assessment)
+    stageNow = p && (m === 'adaptive' || m === 'concept' || m === 'weakness') ? stageOf(views.get(p.concept), !!worked[p.concept]) : 'independent';
+    if (p && stageNow === 'worked' && p.entry.kind !== 'preflop' && p.entry.kind !== 'postflop' && p.entry.kind !== 'pushfold') stageNow = 'help';
+    if (p) learningLog.emit('stage', { concept: p.concept, stage: stageNow, phase });
     if (!p) {
       clear(stage, h('div', { class: 'empty' }, h('h3', null, 'Nothing to practise with these filters'),
         h('p', { class: 'muted' }, mode === 'concept' ? 'That concept has no drill for this format. Try another concept or format.' : 'Try another drill type or format.')));
@@ -409,6 +479,7 @@ export function trainerView(): HTMLElement {
     const prompt = spot.villain
       ? [seatTag(spot.villain, 'villain'), ` opens ${open} bb `, h('span', { class: 'arrow' }, '→'), ' your action in the ', seatTag(spot.hero, 'hero')]
       : ['Folded to you ', h('span', { class: 'arrow' }, '→'), ' your action in the ', seatTag(spot.hero, 'hero')];
+    hintInput = { kind: 'preflop', heroPos: spot.hero, verb: spot.villain ? 'continues with' : 'opens', rangeShare: 1 - res.fold.reduce((a, b) => a + b, 0) / NUM_COMBOS };
     renderQuestion('6-max · 100bb · ' + spot.name, scenario, table, options, answer, mode === 'review', prompt,
       preflopFrames(spot.hero as Seat, heroCards, spot.villain as Seat | undefined, open));
   }
@@ -523,6 +594,7 @@ export function trainerView(): HTMLElement {
       : prior
       ? [seatTag(prior[0], 'villain'), ` shoves ${prior[1]} bb `, h('span', { class: 'arrow' }, '→'), ' your action in the ', seatTag(heroSeat, 'hero')]
       : [sc.node === 'sbPush' ? 'BTN folds ' : 'First to act ', h('span', { class: 'arrow' }, '→'), ' your action in the ', seatTag(heroSeat, 'hero')];
+    hintInput = { kind: 'pushfold', effStackBb: Math.min(...sc.stacks), riskPremium: CALL_PAIRS[sc.node] ? riskPremium(sc.stacks, sc.preset.payouts, ...CALL_PAIRS[sc.node]!) : null };
     renderQuestion(`${sc.preset.name} · stacks ${sc.stacks.join(' / ')} bb`, `${info.label}, ${sc.preset.short}`, final, options, answer, mode === 'review', prompt, frames);
   }
 
@@ -709,6 +781,12 @@ export function trainerView(): HTMLElement {
         }, currentPick?.concept);
       } catch { why = null; }
     }
+    {
+      const strat = v.actions.map((_, ai) => v.strategy!.subarray(ai * n, (ai + 1) * n));
+      const clsOf = v.hands[hero].map((kk) => { const [a, b] = classOfCombo(kk); return a * 13 + b; });
+      const [hr, hc] = classOfCombo(k);
+      hintInput = { kind: 'postflop', facingBb: facing, potBb: v.pot, comboVsClass: comboVsClass(strat, v.reach[hero], clsOf, hi), handClass: className(hr, hc) };
+    }
     renderQuestion(`${street} · you are ${seatOf(hero)} (${PLAYER(hero)}) · pot ${fmt(v.pot, 2)} bb`,
       line.length ? line.join(' → ') : `Start of the ${street.toLowerCase()}.`,
       postflopTable(v, hero, heroCards, line, {}), options, answer, review, prompt, frames, why);
@@ -875,9 +953,22 @@ export function trainerView(): HTMLElement {
    * (optional) replay the action leading up to it on the table before the buttons unlock.
    */
   function renderQuestion(title: string, scenario: string, table: TableState,
-    options: { label: string; color: string }[], answer: (i: number) => void, review: boolean,
+    options: Option[], answer: (i: number) => void, review: boolean,
     prompt?: (string | Node)[], frames: TableState[] = [], why: WhyQuestion | null = null) {
-    pendingConfidence = undefined; pendingWhy = undefined; lastWhyQ = why; clickAt = 0;
+    pendingConfidence = undefined; pendingWhy = undefined; lastWhyQ = why; clickAt = 0; hintUsed = false;
+    const isAssess = mode === 'assessment';
+    // worked example: show how the solver plays it first, then a one-question check (pick the solver's action)
+    const concept = currentPick ? CONCEPT_BY_ID.get(currentPick.concept) : undefined;
+    const best = options.reduce((b, o) => (o.freq > b.freq ? o : b), options[0]);
+    const worked = !isAssess && stageNow === 'worked' && concept ? h('div', { class: 'worked-example' },
+      h('b', null, `Worked example · ${concept.name}: `), concept.description,
+      h('table', { class: 'combo-table' }, h('tr', null, h('th', null, 'Action'), h('th', null, 'GTO freq'), options.some((o) => Number.isFinite(o.ev)) ? h('th', null, 'EV') : null),
+        ...options.map((o) => h('tr', null, h('td', null, o.label), h('td', null, pct(o.freq, 0)), Number.isFinite(o.ev) ? h('td', null, fmt(o.ev, 2)) : null))),
+      h('p', null, `The solver mostly plays ${best.label} (${pct(best.freq, 0)}). Check: pick the action the solver prefers.`)) : null;
+    // help stage: one solver-backed clue on request (caps the decision's quality at 3 of 5)
+    const hintText = !isAssess && stageNow === 'help' && hintInput ? hintFor(hintInput) : null;
+    const hintBox = h('div', { class: 'hint' });
+    const hintBtn = hintText ? h('button', { class: 'ghost sm', onclick: () => { hintUsed = true; hintBtn!.remove(); clear(hintBox, h('b', null, 'Hint: '), hintText); learningLog.emit('hint.used', { concept: currentPick?.concept }); } }, 'Hint') : null;
     const metaOn = mode !== 'assessment' && mode !== 'random' && !hand; // never in assessment; off in Random and full hands
     // after the click: optional confidence rating (one key press, skippable), then grade
     const choose = (i: number) => {
@@ -929,7 +1020,7 @@ export function trainerView(): HTMLElement {
     clear(stage, h('div', { class: 'q-head' },
       h('div', { class: 'review-badge' + (review ? '' : ' slot-hidden') }, 'Review: you missed this spot earlier'),
       h('div', { class: 'q-title' }, title)),
-      promptEl, tableWrap, buttons, h('div', { class: 'q-result' }));
+      promptEl, worked, tableWrap, buttons, hintBtn || hintText ? h('div', { class: 'row' }, hintBtn, hintBox) : null, h('div', { class: 'q-result' }));
     const animate = mode !== 'assessment' && animateOn() && frames.length > 0 && !matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (!animate) { ready(); return; }
     buttons.querySelectorAll('button').forEach((b) => { b.disabled = true; });
@@ -1195,7 +1286,7 @@ export function trainerView(): HTMLElement {
   renderMode(); next(); renderStats();
   return h('section', { class: 'view trainer' },
     h('div', { class: 'panel' }, h('div', { class: 'row wrap' }, modeSeg, h('span', { class: 'spacer' }), animToggle),
-      h('div', { class: 'row wrap filters' }, drillSel, formatSel, conceptSel, feedbackSel, confToggle, whyToggle, spotFilter, pfPresetSel, newSpotBtn, fullToggle), stage),
+      h('div', { class: 'row wrap filters' }, drillSel, formatSel, conceptSel, feedbackSel, confToggle, whyToggle, sessionToggle, sizeSel, spotFilter, pfPresetSel, newSpotBtn, fullToggle), stage),
     statsEl);
 }
 

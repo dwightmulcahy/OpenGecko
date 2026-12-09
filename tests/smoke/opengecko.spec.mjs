@@ -138,8 +138,9 @@ test('assessment defers feedback and records unseen-spot answers', async ({ page
 });
 
 test('progress dashboard shows every panel and drills into a concept', async ({ page }) => {
+  test.setTimeout(90_000);
   await page.goto('/');
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 8; i++) { // the first hand of each concept is a worked example, which is not mastery evidence
     await page.locator('.drill .act:enabled').first().click({ timeout: 30_000 });
     await page.locator('.q-result button.primary').click();
   }
@@ -200,4 +201,19 @@ test('range painting and frequency drills grade and record', async ({ page }) =>
   const kinds = await page.evaluate(() => JSON.parse(localStorage.getItem('opengecko.learning.v1')).decisions.map((d) => d.scenario.kind));
   expect(kinds.every((k) => k === 'range' || k === 'frequency')).toBe(true);
   expect(kinds).toHaveLength(6);
+});
+
+test('a structured session starts with a worked example and ends with a summary', async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.addInitScript(() => localStorage.setItem('opengecko.trainer.v1', JSON.stringify({ mode: 'adaptive', drill: 'preflop', confidence: 'off', why: 'off', sessions: 'on', sessionSize: 10 })));
+  await page.goto('/');
+  await expect(page.locator('.worked-example')).toBeVisible({ timeout: 30_000 });
+  for (let i = 0; i < 10; i++) {
+    await page.locator('.drill .act:enabled').first().click({ timeout: 30_000 });
+    await page.locator('.q-result button.primary').click();
+  }
+  await expect(page.getByRole('heading', { name: 'Session complete' })).toBeVisible();
+  await expect(page.locator('.session-summary .tile')).toHaveCount(4);
+  const ids = await page.evaluate(() => [...new Set(JSON.parse(localStorage.getItem('opengecko.learning.v1')).decisions.map((d) => d.sessionId))]);
+  expect(ids).toHaveLength(1);
 });

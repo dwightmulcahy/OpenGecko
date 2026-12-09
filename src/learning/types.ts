@@ -90,6 +90,10 @@ export interface DecisionRecord {
   decisionMs: number | null;
   /** Player's confidence before the reveal: 1 Guess, 2 Fairly sure, 3 Certain (issue #26). */
   confidence?: 1 | 2 | 3;
+  /** A hint was used: quality capped at 3 of 5 (issue #28). */
+  hint?: true;
+  /** Served as a worked example (answer shown first): not evidence of skill. */
+  worked?: true;
   /** Predict-then-explain question answered before the action. */
   why?: { template: string; concept: string; answer: number; truth: number; correct: boolean };
   /** Earlier decisions with the same familyKey. */

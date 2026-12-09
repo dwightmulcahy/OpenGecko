@@ -8,6 +8,8 @@ import type { ActionRecord, ConceptTag, DecisionRecord, Grade, LegacyGrade, Scen
 export interface CaptureInput {
   kind: ScenarioKind;
   mode?: TrainingMode;
+  hint?: boolean;
+  worked?: boolean;
   /** Range / frequency drills: grade and concept tags set by the drill (not the tagger). */
   grade?: Grade;
   concepts?: ConceptTag[];
@@ -95,7 +97,7 @@ function buildUntagged(c: CaptureInput): DecisionRecord {
     id: newId(c.rng, c.t), t: c.t ?? Date.now(), sessionId: c.sessionId, mode: c.mode ?? 'random', source: c.source ?? 'training', ...(c.assessmentId ? { assessmentId: c.assessmentId } : {}),
     scenario: { kind: c.kind, key: c.key, familyKey: familyKey(c.kind, c.family), ...(c.variationOf ? { variationOf: c.variationOf } : {}), ...(c.variation ? { variation: c.variation } : {}) },
     spot, actions: c.actions, chosen: c.chosen, evLossBb: loss, evLossNorm: norm.loss, ...(norm.approx ? { evApprox: true as const } : {}), legacyGrade: c.legacyGrade ?? 'good',
-    concepts: [], ...(c.selection ? { selection: c.selection } : {}), ...(c.confidence ? { confidence: c.confidence } : {}), ...(c.why ? { why: c.why } : {}), decisionMs: c.decisionMs, priorEncounters: c.priorEncounters, solver: c.solver,
+    concepts: [], ...(c.selection ? { selection: c.selection } : {}), ...(c.confidence ? { confidence: c.confidence } : {}), ...(c.hint ? { hint: true as const } : {}), ...(c.worked ? { worked: true as const } : {}), ...(c.why ? { why: c.why } : {}), decisionMs: c.decisionMs, priorEncounters: c.priorEncounters, solver: c.solver,
   };
 }
 
