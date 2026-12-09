@@ -6,6 +6,7 @@ import { familyText } from '../learning/patterns';
 import { CONCEPT_BY_ID } from '../learning/concepts';
 import type { LearningProfile } from '../learning/types';
 import { cardsToString } from '../engine/cards';
+import { calibration } from '../learning/metacognition';
 import { clear, h } from './dom';
 
 const SVGNS = 'http://www.w3.org/2000/svg';
@@ -45,6 +46,7 @@ export function progressView(profile: LearningProfile, actions: ProgressActions,
     h('div', { class: 'panel-row' },
       panel('Retention', h('p', null, m.retention ? `${pc(m.retention.value)} of day-step reviews answered acceptable or better (n=${m.retention.n})` : h('span', { class: 'muted' }, 'No day-step reviews yet.'))),
       panel('Upcoming reviews (14 days)', upcomingChart(m))),
+    panel('Confidence calibration', calibrationPanel(profile)),
     panel('Sessions', sessions(m)),
     panel('Assessments (unseen spots)', assessments(m)),
   );
@@ -180,4 +182,15 @@ function assessments(m: DashboardModel) {
     h('tr', null, h('th', null, 'Date'), h('th', null, 'Hands'), h('th', null, 'Score'), h('th', null, '95% range'), h('th', null, 'EV loss')),
     ...m.assessments.map((a) => h('tr', null, h('td', null, new Date(a.t).toLocaleDateString()), h('td', null, String(a.decisions)), h('td', null, pc(a.quality.mean)),
       h('td', null, `${pc(a.quality.lo)}–${pc(a.quality.hi)}`), h('td', null, pc(a.loss.mean, 1))))));
+}
+
+/** Accuracy within each confidence rating vs what the rating claims, plus the Brier score. */
+function calibrationPanel(profile: LearningProfile) {
+  const c = calibration(profile.decisions);
+  if (!c.n) return h('p', { class: 'muted' }, 'Rate your confidence after choosing an action to see how well calibrated you are.');
+  return h('div', null,
+    ...c.rows.map((r) => h('div', { class: 'acc-row cal-row' }, h('span', null, r.label),
+      h('div', { class: 'eq-bar' }, h('i', { style: `width:${(r.accuracy ?? 0) * 100}%` }), h('span', { class: 'cal-mark', style: `left:${r.expected * 100}%`, title: `claimed ${pc(r.expected)}` })),
+      h('b', null, r.accuracy === null ? '–' : `${pc(r.accuracy)} (n=${r.n})`))),
+    h('p', { class: 'muted' }, `Brier score ${c.brier!.toFixed(3)} over ${c.n} rated answers (0 is perfect; lower is better).${c.overconfident ? ' "Certain" answers are wrong more often than the rating claims: you may be overconfident.' : ''}`));
 }

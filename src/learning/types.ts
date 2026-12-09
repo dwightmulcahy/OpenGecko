@@ -87,7 +87,10 @@ export interface DecisionRecord {
   taggerVersion?: number;
   /** Milliseconds from the buttons unlocking to the click (animation excluded). */
   decisionMs: number | null;
+  /** Player's confidence before the reveal: 1 Guess, 2 Fairly sure, 3 Certain (issue #26). */
   confidence?: 1 | 2 | 3;
+  /** Predict-then-explain question answered before the action. */
+  why?: { template: string; concept: string; answer: number; truth: number; correct: boolean };
   /** Earlier decisions with the same familyKey. */
   priorEncounters: number;
   solver: { engine: string; version: string; configHash: string; exploitabilityPct?: number };

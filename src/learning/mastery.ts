@@ -3,6 +3,7 @@
 import { DEFAULTS, type MasteryConfig } from './config';
 import type { Leak } from './leaks';
 import type { DecisionRecord } from './types';
+import { whyAccuracy } from './metacognition';
 
 const DAY = 86_400_000;
 
@@ -29,8 +30,8 @@ export interface Mastery {
 }
 
 /** Quality of one decision in [0, 1]: 1 for optimal/acceptable, 0 for critical, else 1 − L/0.12. */
-export function quality(d: Pick<DecisionRecord, 'grade' | 'evLossNorm'>, cfg: MasteryConfig = DEFAULTS.mastery): number {
-  if (d.grade === 'optimal' || d.grade === 'acceptable') return 1;
+export function quality(d: Pick<DecisionRecord, 'grade' | 'evLossNorm'> & { confidence?: DecisionRecord['confidence'] }, cfg: MasteryConfig = DEFAULTS.mastery): number {
+  if (d.grade === 'optimal' || d.grade === 'acceptable') return d.confidence === 1 ? 0.6 : 1; // a correct guess counts as half-correct (3 of 5)
   if (d.grade === 'critical') return 0;
   const L = d.evLossNorm ?? cfg.zeroQualityLoss / 2;
   return 1 - Math.min(1, Math.max(0, L) / cfg.zeroQualityLoss);
@@ -90,7 +91,10 @@ export function computeMastery(concept: string, decisions: DecisionRecord[], opt
   const last = ev.length ? ev[ev.length - 1].t : null;
   const daysSince = last === null ? null : Math.max(0, now - last) / DAY;
   const decay = daysSince === null ? 1 : (1 - cfg.decayPerPeriod) ** (daysSince / cfg.decayPeriodDays);
-  const blend = (1 - cfg.transferWeight) * pFamiliar + cfg.transferWeight * transfer;
+  let blend = (1 - cfg.transferWeight) * pFamiliar + cfg.transferWeight * transfer;
+  // predict-then-explain accuracy for this concept (issue #26): weight 0.15 once 8+ answers exist
+  const why = whyAccuracy(decisions, concept);
+  if (why.n >= 8) blend = 0.85 * blend + 0.15 * why.accuracy;
   const decayed = prior + (blend - prior) * decay;
   // gates
   let raw = 100 * decayed;

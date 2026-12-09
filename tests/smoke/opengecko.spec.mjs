@@ -5,9 +5,9 @@ import { test, expect } from '@playwright/test';
 let errors = [];
 test.beforeEach(async ({ page }) => {
   errors = [];
-  // start on preflop drills (adaptive mode) unless a test picks something else; kept across reloads
+  // start on preflop drills (adaptive mode, no confidence / why prompts) unless a test picks something else; kept across reloads
   await page.addInitScript(() => {
-    if (!localStorage.getItem('opengecko.trainer.v1')) localStorage.setItem('opengecko.trainer.v1', JSON.stringify({ mode: 'adaptive', drill: 'preflop' }));
+    if (!localStorage.getItem('opengecko.trainer.v1')) localStorage.setItem('opengecko.trainer.v1', JSON.stringify({ mode: 'adaptive', drill: 'preflop', confidence: 'off', why: 'off' }));
   });
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
@@ -163,4 +163,17 @@ test('progress dashboard works at phone width', async ({ page }) => {
   await expect(page.locator('.progress-view')).toBeVisible();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(1);
+});
+
+test('confidence rating comes before the verdict and is stored', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('opengecko.trainer.v1', JSON.stringify({ mode: 'adaptive', drill: 'preflop', confidence: 'on', why: 'off' })));
+  await page.goto('/');
+  await page.locator('.drill .act:enabled').first().click({ timeout: 30_000 });
+  await expect(page.locator('.confidence-prompt')).toBeVisible();
+  await expect(page.locator('.verdict')).toHaveCount(0);
+  await page.keyboard.press('e');
+  await expect(page.locator('.verdict')).toBeVisible();
+  const d = await page.evaluate(() => JSON.parse(localStorage.getItem('opengecko.learning.v1')).decisions.at(-1));
+  expect(d.confidence).toBe(3);
+  expect(typeof d.decisionMs).toBe('number');
 });

@@ -348,3 +348,7 @@ dialog.about .about-actions button.primary { color: var(--accent-ink); }
 .trainer .seg { flex-wrap: wrap; max-width: 100%; }
 .trainer .row.wrap > * { min-width: 0; max-width: 100%; }
 .trainer .panel { min-width: 0; }
+.confidence-prompt, .why-question { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; font-size: 14px; }
+.why-ok { color: #46a758; font-size: 13px; }
+.cal-row .eq-bar { position: relative; }
+.cal-mark { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #fff; opacity: .7; }
