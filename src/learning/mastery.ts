@@ -121,9 +121,12 @@ export function computeMastery(concept: string, decisions: DecisionRecord[], opt
 
 /** Mastery for every concept that has evidence. */
 export function computeAllMastery(decisions: DecisionRecord[], opts: { now: number; leaks?: Leak[]; cfg?: MasteryConfig }): Map<string, Mastery> {
-  const ids = new Set<string>();
-  for (const d of decisions) for (const t of d.concepts) ids.add(t.id);
-  return new Map([...ids].sort().map((id) => [id, computeMastery(id, decisions, opts)]));
+  // group once: each concept only scans its own decisions (tagged with it, or a "why" answer about it)
+  const byConcept = new Map<string, DecisionRecord[]>();
+  const add = (id: string, d: DecisionRecord) => { const l = byConcept.get(id); if (!l) byConcept.set(id, [d]); else if (l[l.length - 1] !== d) l.push(d); };
+  for (const d of decisions) { for (const t of d.concepts) add(t.id, d); if (d.why) add(d.why.concept, d); }
+  const ids = [...new Set(decisions.flatMap((d) => d.concepts.map((t) => t.id)))].sort();
+  return new Map(ids.map((id) => [id, computeMastery(id, byConcept.get(id) ?? [], opts)]));
 }
 
 export interface MasteryExplanation extends Mastery {

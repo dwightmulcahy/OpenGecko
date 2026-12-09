@@ -1,6 +1,7 @@
 // Read API for the learning dashboard (issue #25): one pure function turns a profile into every
 // panel's data. The UI only renders this model.
 import { CONCEPT_BY_ID } from './concepts';
+import { DEFAULTS } from './config';
 import { isMissGrade, severity } from './grading';
 import { assessmentResults, trainingVsUnseen, type AssessmentResult, type Interval } from './assessment';
 import { detectLeaks, bucketConcept, leakBucket } from './leaks';
@@ -78,7 +79,7 @@ export function buildDashboard(p: LearningProfile, now: number, rng: Rng, opts: 
   const halfBand = (1 - conf) * 25;
 
   const tvu = trainingVsUnseen(p.decisions);
-  const assessments = assessmentResults(p.decisions, rng);
+  const assessments = assessmentResults(p.decisions, rng, { ...DEFAULTS.assessment, bootstrap: 400 }); // dashboard: fewer resamples, same intervals to ±1 pt
   const lastAssessment = assessments.length ? assessments[assessments.length - 1].quality : null;
 
   // position × street heatmap and accuracy breakdowns (training only)
