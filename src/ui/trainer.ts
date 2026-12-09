@@ -18,6 +18,7 @@ import { historyView } from './replayView';
 import { PF_NODE_INFO, type PFResult } from '../engine/pushfold';
 import { buildDecision, comboVsClass, configHash, nutShare, postflopFamily, pushfoldFamily } from '../learning/capture';
 import type { ActionRecord } from '../learning/types';
+import { riskPremium } from '../learning/features';
 import { encountersOf, patchRecordedDecision, recordDecision, sessionId } from './learningStore';
 import { PF_PRESETS, PF_SEATS, explainPushFold, pfFrames, pickClass, randomScenario } from './pushfold';
 
@@ -30,6 +31,8 @@ function gradeOf(freq: number, maxFreq: number, evLossPct: number | null): Grade
   if (evLossPct <= 1 || freq >= 0.15) return 'good';
   return evLossPct <= 5 ? 'inaccuracy' : 'mistake';
 }
+/** Shover and caller seats for the two-way push/fold calling nodes. */
+const CALL_PAIRS: Partial<Record<string, [number, number]>> = { sbCallVsBtn: [0, 1], bbCallVsBtn: [0, 2], bbCallVsSb: [1, 2] };
 const isMiss = (g: Grade) => g === 'inaccuracy' || g === 'mistake';
 
 const weightedPick = (weights: ArrayLike<number>) => {
@@ -208,7 +211,8 @@ export function trainerView(): HTMLElement {
       capture(() => ({
         kind: 'pushfold', sessionId, key: `${sc.preset.id}:${sc.node}:${sc.stacks.join('-')}:${name}`, family: fam, actions: actionsOf(options), chosen: i, legacyGrade: grade,
         spot: { street: 'preflop', heroPos: heroSeat, players: 3, effStackBb: eff, potBb: 1.5, heroCards, handClass: name, spotGroup: sc.preset.id,
-          icm: { payouts: [...sc.preset.payouts], stacks: [...sc.stacks], node: sc.node, chipFreq: chipR.strategy[sc.node][ci], icmFreq: pushFreq } },
+          icm: { payouts: [...sc.preset.payouts], stacks: [...sc.stacks], node: sc.node, chipFreq: chipR.strategy[sc.node][ci], icmFreq: pushFreq,
+            riskPremium: CALL_PAIRS[sc.node] ? riskPremium(sc.stacks, sc.preset.payouts, ...CALL_PAIRS[sc.node]!) : null } },
         decisionMs: decisionMs(), priorEncounters: encountersOf(`pushfold:${fam.join(':')}`),
         solver: { engine: 'pushfold-fp', version: '1', configHash: configHash(cfg) },
       }));

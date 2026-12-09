@@ -1,6 +1,7 @@
 // Builds DecisionRecords from what the trainer knows at answer time (issue #16). Pure: no DOM.
 import { hash32, newId, type Rng } from './rng';
 import { boardTexture, lineShape, madeHand, potOdds, stackBand, streetOfBoard, textureCode } from './features';
+import { retag } from './tagger';
 import type { ActionRecord, DecisionRecord, LegacyGrade, ScenarioKind, SpotFeatures, TrainingMode } from './types';
 
 export interface CaptureInput {
@@ -43,6 +44,12 @@ export function evLoss(actions: ActionRecord[], chosen: number): number | null {
 }
 
 export function buildDecision(c: CaptureInput): DecisionRecord {
+  const d = buildUntagged(c);
+  retag(d, undefined, true);
+  return d;
+}
+
+function buildUntagged(c: CaptureInput): DecisionRecord {
   const board = c.spot.board ?? [];
   const street = c.spot.street ?? streetOfBoard(board);
   const potBb = c.spot.potBb ?? 0, facingBb = c.spot.facingBb ?? 0;

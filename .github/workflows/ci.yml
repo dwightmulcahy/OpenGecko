@@ -60,6 +60,8 @@ jobs:
         run: npm run typecheck
       - name: Engine unit tests (vitest)
         run: npm test
+      - name: Learning-engine coverage
+        run: npm run test:coverage
       - name: Server API tests (accounts)
         run: npm run test:server
       - run: npm run build:web

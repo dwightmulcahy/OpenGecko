@@ -2,6 +2,7 @@
 // local → localStorage, guest → sessionStorage, player → the server (/api/learning).
 import { appendDecision, loadProfile, patchDecision, priorEncounters, serializeProfile } from '../learning/profile';
 import { learningLog } from '../learning/log';
+import { retag } from '../learning/tagger';
 import type { DecisionRecord, LearningProfile } from '../learning/types';
 import type { ProgressMode } from './store';
 
@@ -20,7 +21,14 @@ function storageFor(m: ProgressMode): Storage | null {
 function readStorage(m: ProgressMode): LearningProfile {
   const st = storageFor(m);
   const parse = (k: string) => { try { const v = st?.getItem(k); return v ? JSON.parse(v) : null; } catch { return null; } };
-  return loadProfile(parse(KEY), parse(LEGACY_STATS));
+  return retagAll(loadProfile(parse(KEY), parse(LEGACY_STATS)));
+}
+
+/** Brings stored tags up to the current tagger version. */
+function retagAll(p: LearningProfile) {
+  const n = p.decisions.reduce((k, d) => k + (retag(d) ? 1 : 0), 0);
+  if (n) learningLog.emit('profile.retagged', { decisions: n });
+  return p;
 }
 
 async function putRemote(p: LearningProfile) {
@@ -46,7 +54,7 @@ function persist() {
 export function setLearningMode(next: ProgressMode, fromServer?: { profile: unknown; legacyRecords?: unknown }) {
   clearTimeout(saveTimer);
   mode = next;
-  profile = next === 'player' ? loadProfile(fromServer?.profile ?? null, fromServer?.legacyRecords) : readStorage(next);
+  profile = next === 'player' ? retagAll(loadProfile(fromServer?.profile ?? null, fromServer?.legacyRecords)) : readStorage(next);
   learningLog.emit('profile.loaded', { mode, decisions: profile.decisions.length });
   if (next === 'player' && !fromServer?.profile && profile.decisions.length) persist(); // first save of migrated records
   listeners.forEach((f) => f());
@@ -56,6 +64,11 @@ export const getLearningProfile = () => profile;
 export const onLearningChange = (f: () => void) => listeners.add(f);
 export function recordDecision(d: DecisionRecord) { appendDecision(profile, d); persist(); }
 export function patchRecordedDecision(id: string, patch: Parameters<typeof patchDecision>[2]) {
-  if (patchDecision(profile, id, patch)) { learningLog.emit('decision.patched', { id, fields: Object.keys(patch.spot ?? patch) }); persist(); }
+  if (patchDecision(profile, id, patch)) {
+    const d = profile.decisions.find((x) => x.id === id)!;
+    retag(d, undefined, true); // equity features can change the tags
+    learningLog.emit('decision.patched', { id, fields: Object.keys(patch.spot ?? patch), concepts: d.concepts.map((t) => t.id) });
+    persist();
+  }
 }
 export const encountersOf = (familyKey: string) => priorEncounters(profile, familyKey);

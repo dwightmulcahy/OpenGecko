@@ -1,5 +1,6 @@
 // Spot features shared by the tagger, the scheduler and scenario keys (issue #16).
 import { categoryOf, evaluate } from '../engine/evaluator';
+import { icm } from '../engine/icm';
 import type { BoardTexture, Street } from './types';
 
 export function boardTexture(board: number[]): BoardTexture | null {
@@ -43,3 +44,28 @@ export const stackBand = (bb: number) => (bb <= 7 ? 's' : bb <= 12 ? 'm' : bb <=
 
 /** Action shape of a line, e.g. "Check>Bet" (sizes and seats dropped) for family keys. */
 export const lineShape = (line: string[]) => line.filter((l) => !/^(Flop|Turn|River) /.test(l)).map((l) => l.split(' ')[1] ?? '').join('>') || 'start';
+
+/**
+ * ICM risk premium for a two-way push/fold call: equity needed to call under ICM minus the
+ * equity needed in chip EV. `shover`/`caller` are seat indexes (0 BTN, 1 SB, 2 BB) with the
+ * SB posting `sb` and the BB posting `bb`. Returns null for 3-way spots.
+ */
+export function riskPremium(stacks: number[], payouts: number[], shover: number, caller: number, sb = 0.5, bb = 1): number | null {
+  if (shover === caller || stacks.length !== 3) return null;
+  const posted = [0, Math.min(sb, stacks[1]), Math.min(bb, stacks[2])];
+  const eff = Math.min(stacks[shover], stacks[caller]);
+  const third = 3 - shover - caller;
+  const dead = posted[third];
+  const after = (heroDelta: number, shoverDelta: number) => {
+    const s = stacks.slice();
+    s[caller] += heroDelta; s[shover] += shoverDelta; s[third] -= dead;
+    return s;
+  };
+  const win = after(eff + dead, -eff), lose = after(-eff, eff + dead), fold = after(-posted[caller], posted[caller] + dead);
+  const req = (val: (s: number[]) => number) => {
+    const [w, l, f] = [val(win), val(lose), val(fold)];
+    return w - l > 0 ? (f - l) / (w - l) : null;
+  };
+  const icmReq = req((s) => icm(s, payouts)[caller]), chipReq = req((s) => s[caller]);
+  return icmReq === null || chipReq === null ? null : +(icmReq - chipReq).toFixed(4);
+}

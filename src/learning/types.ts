@@ -45,7 +45,11 @@ export interface SpotFeatures {
   nutShare: [number, number] | null;
   /** Per action: hero combo's solver frequency minus the average of the other combos in its class. */
   comboVsClass: number[] | null;
-  icm?: { payouts: number[]; stacks: number[]; node: string; chipFreq: number; icmFreq: number };
+  icm?: {
+    payouts: number[]; stacks: number[]; node: string; chipFreq: number; icmFreq: number;
+    /** Extra equity ICM needs over chip EV to call (two-way calls only). */
+    riskPremium?: number | null;
+  };
   spotId?: string;
   spotGroup?: string;
 }
@@ -70,6 +74,8 @@ export interface DecisionRecord {
   evLossNorm: number | null;
   legacyGrade: LegacyGrade;
   concepts: ConceptTag[];
+  /** Tagger version that produced `concepts` (records are re-tagged when it changes). */
+  taggerVersion?: number;
   /** Milliseconds from the buttons unlocking to the click (animation excluded). */
   decisionMs: number | null;
   confidence?: 1 | 2 | 3;
