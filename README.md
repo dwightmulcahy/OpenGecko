@@ -13,7 +13,7 @@ Open-source GTO poker solver and trainer that runs in the browser. It's inspired
 | **Ranges** | 13×13 preflop charts for 6-max 100bb (RFI and facing-open spots). Paint to edit, import/export as JSON, saved in your browser. |
 | **Solver** | Heads-up postflop solver (flop, turn or river) using Discounted CFR with full card removal. Browse the strategy tree with per-hand frequencies and EV; deal turns and rivers. |
 | **Equity** | Range-vs-range equity: exact enumeration for 2 players on a flop or later, Monte Carlo for preflop and up to 6 players. |
-| **Trainer** | Preflop drills graded against your charts; postflop drills graded against the solved spot by GTO frequency and EV loss. Stats and a simple leak finder. |
+| **Trainer** | Preflop and postflop drills on a 6-max table, graded by GTO frequency and EV loss with plain-English explanations; full hands; push/fold tournament drills under ICM; review queue for misses, rating, stats, leak finder and hand-history replay. |
 
 > The starter preflop charts are hand-made approximations, not solver output. Not affiliated with GTO Gecko or GTO Solutions AS.
 
@@ -56,7 +56,8 @@ Large flop trees are refused by the memory guard.
 - [ ] Suit isomorphism and 16-bit compressed storage for flop trees
 - [ ] Node locking, saving/loading solves, hand-history import
 - [ ] Solver-generated preflop charts
-- [ ] ICM / MTT and Spin trees
+- [x] ICM push/fold (3-handed) with chip-EV comparison
+- [ ] ICM postflop, bubble with more players, MTT and Spin trees (#5)
 
 ## Version label, What's new and About dialog
 

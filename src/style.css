@@ -265,3 +265,9 @@ table.sizes td { padding: 3px 6px 3px 0; }
 .tseat.s-folded.just-acted { animation: seat-fold .45s ease-out both; }
 .tchips.chip-in { animation: chip-in .5s ease-out both; }
 .to-act .tseat-box { animation: glow 1.2s ease-in-out infinite; }
+
+/* push/fold compare grids */
+.pf-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pf-compare .grid-wrap.small { width: 100%; }
+.result-grid:has(.pf-compare) { grid-template-columns: 1fr; }
+.pf-compare .grid-wrap.small { max-width: 420px; }

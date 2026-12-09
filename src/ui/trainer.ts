@@ -14,6 +14,8 @@ import { preflopFrames, preflopTable, renderTable, SEATS, type Seat, type TableS
 import { ReviewQueue, explainPostflop, explainPreflop, getRating, rate, resetRating } from './coach';
 import { newHandId, saveHand, type HandRecord, type ReplayStep } from './history';
 import { historyView } from './replayView';
+import { PF_NODE_INFO, type PFResult } from '../engine/pushfold';
+import { PF_PRESETS, PF_SEATS, explainPushFold, pfFrames, pickClass, randomScenario } from './pushfold';
 
 const GRADE_TEXT: Record<Grade, string> = { perfect: 'Perfect', good: 'Good', inaccuracy: 'Inaccuracy', mistake: 'Mistake' };
 const STREETS = ['Preflop', 'Flop', 'Turn', 'River'] as const;
@@ -43,6 +45,8 @@ interface ResultArgs {
   explain: Promise<string[]>; extra?: HTMLElement | null; review: boolean;
   next: { label: string; run: () => void };
   street: string; position: string;
+  /** Header for the EV column (default "EV (bb)"). */
+  evLabel?: string;
 }
 interface HandState {
   path: number[]; hero: number; hi: number; vi: number; heroCards: number[]; villCards: number[];
@@ -51,7 +55,7 @@ interface HandState {
 }
 
 export function trainerView(): HTMLElement {
-  let mode: 'preflop' | 'postflop' | 'history' = 'preflop';
+  let mode: 'preflop' | 'postflop' | 'pushfold' | 'history' = 'preflop';
   let pendingQ: { title: string; scenario: string; table: TableState } | null = null;
   let questionSeq = 0;
   const ANIM_KEY = 'opengecko.animate.v1';
@@ -66,6 +70,8 @@ export function trainerView(): HTMLElement {
   const statsEl = h('div', { class: 'panel stats' });
   const modeSeg = h('div', { class: 'seg' });
   const spotFilter = h('select', { onchange: () => nextPreflop() });
+  const pfPresetSel = h('select', { onchange: () => nextPushFold() }, h('option', { value: '' }, 'All tournament spots'),
+    ...PF_PRESETS.map((p) => h('option', { value: p.id }, p.name)));
   const newSpotBtn = h('button', { class: 'ghost sm', onclick: () => loadSpot('river') }, 'New random river');
   const fullToggle = h('label', { class: 'toggle' }, h('input', { type: 'checkbox', onchange: (e: Event) => { fullHand = (e.target as HTMLInputElement).checked; nextPostflop(); } }), ' Play full hands');
   let keyHandler: ((e: KeyboardEvent) => void) | null = null;
@@ -75,13 +81,14 @@ export function trainerView(): HTMLElement {
   const treeKey = () => (session.config ? `${cardsToString(session.config.board)}|${session.config.startingPot}|${session.config.effectiveStack}` : '');
 
   function renderMode() {
-    const labels = { preflop: 'Preflop drills', postflop: 'Postflop drills', history: 'History' } as const;
-    clear(modeSeg, ...(['preflop', 'postflop', 'history'] as const).map((m) => h('button', { class: mode === m ? 'on' : '', onclick: () => { mode = m; renderMode(); next(); } }, labels[m])));
+    const labels = { preflop: 'Preflop drills', postflop: 'Postflop drills', pushfold: 'Push/fold (ICM)', history: 'History' } as const;
+    pfPresetSel.style.display = mode === 'pushfold' ? '' : 'none';
+    clear(modeSeg, ...(['preflop', 'postflop', 'pushfold', 'history'] as const).map((m) => h('button', { class: mode === m ? 'on' : '', onclick: () => { mode = m; renderMode(); next(); } }, labels[m])));
     spotFilter.style.display = mode === 'preflop' ? '' : 'none';
     newSpotBtn.style.display = fullToggle.style.display = mode === 'postflop' ? '' : 'none';
     clear(spotFilter, h('option', { value: '' }, 'All spots'), ...getCharts().map((s, i) => h('option', { value: String(i) }, s.name)));
   }
-  const next = () => (mode === 'preflop' ? nextPreflop() : mode === 'postflop' ? nextPostflop() : showHistory());
+  const next = () => (mode === 'preflop' ? nextPreflop() : mode === 'postflop' ? nextPostflop() : mode === 'pushfold' ? nextPushFold() : showHistory());
   function showHistory() {
     hand = null;
     keyHandler = null;
@@ -144,6 +151,71 @@ export function trainerView(): HTMLElement {
       : ['Folded to you ', h('span', { class: 'arrow' }, '→'), ' your action in the ', seatTag(spot.hero, 'hero')];
     renderQuestion('6-max · 100bb · ' + spot.name, scenario, table, options, answer, !!due, prompt,
       preflopFrames(spot.hero as Seat, heroCards, spot.villain as Seat | undefined, open));
+  }
+
+  // ---------------------------------------------------------- push/fold
+  async function nextPushFold() {
+    hand = null;
+    clear(stage, h('p', { class: 'muted' }, 'Solving the push/fold equilibrium…'));
+    const sc = randomScenario(pfPresetSel.value);
+    const cfg = { stacks: sc.stacks, payouts: sc.preset.payouts };
+    let icmR: PFResult, chipR: PFResult;
+    try {
+      [icmR, chipR] = await Promise.all([
+        equityClient.request<PFResult>({ type: 'pushfold', config: { ...cfg, mode: 'icm' } }),
+        solverClient.request<PFResult>({ type: 'pushfold', config: { ...cfg, mode: 'chip' } }),
+      ]);
+    } catch (e) { clear(stage, h('p', { class: 'err' }, (e as Error).message)); return; }
+    const info = PF_NODE_INFO[sc.node], heroSeat = PF_SEATS[info.hero];
+    const ci = pickClass(icmR.strategy[sc.node], chipR.strategy[sc.node]);
+    const combos = CLASS_COMBOS[ci], combo = combos[Math.floor(Math.random() * combos.length)];
+    const heroCards = comboCards(combo);
+    const [r, c] = [Math.floor(ci / 13), ci % 13];
+    const name = className(r, c);
+    const pushFreq = icmR.strategy[sc.node][ci];
+    const [evFold, evAct] = [icmR.ev[sc.node][0][ci], icmR.ev[sc.node][1][ci]];
+    const options: Option[] = [
+      { label: 'Fold', kind: 'fold', color: ACTION_COLORS.fold, freq: 1 - pushFreq, ev: evFold * 100 },
+      { label: info.act === 'Push' ? 'All-in' : 'Call', kind: info.act === 'Push' ? 'allin' : 'call', color: info.act === 'Push' ? ACTION_COLORS.allin : ACTION_COLORS.call, freq: pushFreq, ev: evAct * 100 },
+    ];
+    const answer = (i: number) => {
+      const lossPool = Math.max(0, Math.max(options[0].ev, options[1].ev) - options[i].ev); // % of the prize pool
+      // 0.2% of the pool ≈ "good", 1% ≈ "inaccuracy" (scaled onto the shared grading thresholds)
+      const grade = gradeOf(options[i].freq, Math.max(options[0].freq, options[1].freq), lossPool * 5);
+      record({ t: Date.now(), mode: 'preflop', category: `Push/fold · ${info.label}`, grade, evLoss: NaN, street: 'Preflop', position: heroSeat, potType: `Push/fold · ${sc.preset.short}`, review: false });
+      const villainIdx = sc.node === 'sbCallVsBtn' || sc.node === 'bbCallVsBtn' ? 'btnPush' : sc.node === 'bbCallVsSb' ? 'sbPush' : null;
+      const explain = (async () => {
+        let eq: number | null = null;
+        if (villainIdx) {
+          const s = icmR.strategy[villainIdx];
+          const vill = emptyRange();
+          for (let k = 0; k < 169; k++) for (const kk of CLASS_COMBOS[k]) vill[kk] = s[k];
+          const heroR = emptyRange(); heroR[combo] = 1;
+          try { eq = (await equityClient.request<EquityResult>({ type: 'equity', ranges: [heroR, vill], board: [], dead: [], samples: 30_000 })).equity[0]; } catch { /* optional */ }
+        }
+        return explainPushFold(sc, name, icmR, chipR, ci, eq);
+      })();
+      showResult({ grade, options, chosen: i, review: false, explain, street: 'Preflop', position: heroSeat,
+        note: `Prize-pool equity lost: ${fmt(lossPool, 2)}% of the pool`, evLabel: 'Equity (% of pool)',
+        extra: compareGrids(icmR.strategy[sc.node], chipR.strategy[sc.node], ci, info.act),
+        next: { label: 'Next hand', run: next } });
+    };
+    const { frames, final } = pfFrames(sc, heroCards);
+    const prior = sc.node === 'sbCallVsBtn' || sc.node === 'bbCallVsBtn' ? ['BTN', sc.stacks[0]] as const : sc.node === 'bbCallVsSb' ? ['SB', sc.stacks[1]] as const : null;
+    const prompt = prior
+      ? [seatTag(prior[0], 'villain'), ` shoves ${prior[1]} bb `, h('span', { class: 'arrow' }, '→'), ' your action in the ', seatTag(heroSeat, 'hero')]
+      : [sc.node === 'sbPush' ? 'BTN folds ' : 'First to act ', h('span', { class: 'arrow' }, '→'), ' your action in the ', seatTag(heroSeat, 'hero')];
+    renderQuestion(`${sc.preset.name} · stacks ${sc.stacks.join(' / ')} bb`, `${info.label}, ${sc.preset.short}`, final, options, answer, false, prompt, frames);
+  }
+
+  function compareGrids(icmS: Float32Array, chipS: Float32Array, ci: number, act: string): HTMLElement {
+    const make = (s: Float32Array, title: string) => {
+      const g = new RangeGrid();
+      g.render((r, c) => ({ bars: [{ color: act === 'Push' ? ACTION_COLORS.allin : ACTION_COLORS.call, frac: s[r * 13 + c] }, { color: ACTION_COLORS.fold, frac: 1 - s[r * 13 + c] }] }));
+      g.select(Math.floor(ci / 13), ci % 13);
+      return h('div', null, h('h4', null, title), h('div', { class: 'grid-wrap small' }, g.el));
+    };
+    return h('div', { class: 'pf-compare' }, make(icmS, `ICM ${act.toLowerCase()} range`), make(chipS, `Chip EV ${act.toLowerCase()} range`));
   }
 
   // ----------------------------------------------------------- postflop
@@ -478,7 +550,7 @@ export function trainerView(): HTMLElement {
       h('div', { class: 'muted' }, a.note),
       h('div', { class: 'result-grid' },
         h('div', null,
-          h('table', { class: 'combo-table' }, h('tr', null, h('th', null, 'Action'), h('th', null, 'GTO freq'), hasEV ? h('th', null, 'EV (bb)') : null),
+          h('table', { class: 'combo-table' }, h('tr', null, h('th', null, 'Action'), h('th', null, 'GTO freq'), hasEV ? h('th', null, a.evLabel ?? 'EV (bb)') : null),
             ...a.options.map((o, i) => h('tr', { class: i === a.chosen ? 'chosen' : '' }, h('td', null, h('i', { class: 'dot', style: `background:${o.color}` }), o.label),
               h('td', null, pct(o.freq, 0)), hasEV ? h('td', null, fmt(o.ev, 2)) : null))),
           h('h4', null, 'Why'), why),
@@ -536,7 +608,7 @@ export function trainerView(): HTMLElement {
 
   renderMode(); nextPreflop(); renderStats();
   return h('section', { class: 'view trainer' },
-    h('div', { class: 'panel' }, h('div', { class: 'row wrap' }, modeSeg, spotFilter, newSpotBtn, fullToggle, h('span', { class: 'spacer' }), animToggle), stage),
+    h('div', { class: 'panel' }, h('div', { class: 'row wrap' }, modeSeg, spotFilter, pfPresetSel, newSpotBtn, fullToggle, h('span', { class: 'spacer' }), animToggle), stage),
     statsEl);
 }
 

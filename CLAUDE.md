@@ -18,7 +18,8 @@ npm run bench            # solver timing for river/turn/flop spots
 
 ## Layout
 
-- `src/engine/` — cards, hand evaluator, range parser, equity, `solver.ts` (vector-form Discounted CFR, card removal), `worker.ts` (Web Worker API).
+- `src/engine/` — cards, hand evaluator, range parser, equity, `solver.ts` (vector-form Discounted CFR, card removal), `icm.ts` (Malmuth–Harville), `pushfold.ts` (3-handed push/fold equilibrium by fictitious play), `worker.ts` (Web Worker API).
+- `src/data/preflopEquity.ts` — generated 169×169 all-in equity table; regenerate with `npx tsx scripts/gen-preflop-equity.ts`.
 - `src/ui/` — vanilla-TS views (preflop charts, solver, equity, trainer), `client.ts` talks to the worker.
 - `src/data/charts.ts` — starter preflop charts (hand-authored approximations, not solver output).
 - `src/index.html`, `src/about.mjs`, `src/app.css`, `src/public/whats-new.js` — template shell: version label, About and What's new.
