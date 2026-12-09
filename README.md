@@ -6,7 +6,16 @@
 [![Dependabot](https://img.shields.io/badge/dependabot-enabled-025e8c?logo=dependabot)](.github/dependabot.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Open-source GTO poker solver and trainer that runs in the browser.
+Open-source GTO poker solver and trainer that runs in the browser. It's inspired by apps like GTO Gecko, with no account and no paywall; all computation happens client-side.
+
+| Module | What it does |
+|---|---|
+| **Ranges** | 13×13 preflop charts for 6-max 100bb (RFI and facing-open spots). Paint to edit, import/export as JSON, saved in your browser. |
+| **Solver** | Heads-up postflop solver (flop, turn or river) using Discounted CFR with full card removal. Browse the strategy tree with per-hand frequencies and EV; deal turns and rivers. |
+| **Equity** | Range-vs-range equity: exact enumeration for 2 players on a flop or later, Monte Carlo for preflop and up to 6 players. |
+| **Trainer** | Preflop drills graded against your charts; postflop drills graded against the solved spot by GTO frequency and EV loss. Stats and a simple leak finder. |
+
+> The starter preflop charts are hand-made approximations, not solver output. Not affiliated with GTO Gecko or GTO Solutions AS.
 
 ## Quick start
 
@@ -23,7 +32,31 @@ Both Compose files run with a read-only root filesystem, dropped capabilities,
 graceful shutdown window, and rotated JSON logs. Ensure `QNAP_DATA_DIR` is
 writable by the container user before deployment.
 
-Offline edition: download `*-offline.zip` from [Releases](https://github.com/dwightmulcahy/OpenGecko/releases) and verify with `sha256sum -c *.sha256`.
+Offline edition (one `index.html` that runs from disk): download `*-offline.zip` from [Releases](https://github.com/dwightmulcahy/OpenGecko/releases) and verify with `sha256sum -c *.sha256`.
+
+## How the solver works
+
+- **Algorithm:** vector-form Discounted CFR (α=1.5, β=0.5, γ=2) with alternating updates; regrets and strategy sums per hand at every decision node.
+- **Showdowns** use an O(n log n) sweep over hands sorted by strength; per-card reach sums handle card removal (also used for fold payoffs).
+- **Chance nodes** enumerate every turn/river card, weighted 1/(remaining deck − 4), exact with card removal.
+- **Exploitability** comes from a best-response pass per player, reported as % of the starting pot. Subtrees the opponent never reaches are pruned.
+- **Tests:** a nut-vs-air river toy game reproduces theory (bluffs = ⅓ of a pot-sized betting range, bluff-catchers call 50%); real river and turn spots converge below 0.5% of pot.
+
+| Spot (single thread) | Typical time to ~0.5% of pot |
+|---|---|
+| River, full ranges, 3 sizes | < 1 s |
+| Turn, full ranges, 2 sizes | ~30–60 s |
+| Flop, narrow ranges, 1 size per street | ~5 min |
+
+Large flop trees are refused by the memory guard.
+
+## Roadmap
+
+- [ ] Rust → WASM engine backend (e.g. wrapping [`b-inary/postflop-solver`](https://github.com/b-inary/postflop-solver), AGPL) plus multithreading
+- [ ] Suit isomorphism and 16-bit compressed storage for flop trees
+- [ ] Node locking, saving/loading solves, hand-history import
+- [ ] Solver-generated preflop charts
+- [ ] ICM / MTT and Spin trees
 
 ## Version label, What's new and About dialog
 
@@ -45,8 +78,11 @@ The server adds its start time at `GET /api/about`. Nothing in either reveals de
 
 ```bash
 npm ci
+npm run dev              # Vite dev server
+npm run typecheck && npm test   # tsc + engine unit tests (vitest)
 npm run build:web        # -> dist/web
-npm run build:offline    # -> dist/offline
+npm run build:offline    # -> dist/offline (single self-contained index.html)
+npm run bench            # solver timings
 pip install -r requirements-dev.txt && pytest
 npx playwright install chromium && BASE_URL=http://localhost:8080 npm run test:smoke
 ```

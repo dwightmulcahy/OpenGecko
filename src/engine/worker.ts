@@ -1,0 +1,99 @@
+/// <reference lib="webworker" />
+import { PostflopSolver, type SolverConfig } from './solver';
+import { computeEquity } from './equity';
+import type { Range } from './range';
+
+export type WorkerRequest =
+  | { id: number; type: 'build'; config: SolverConfig; maxBytes: number }
+  | { id: number; type: 'solve'; maxIter: number; targetPct: number }
+  | { id: number; type: 'stop' }
+  | { id: number; type: 'node'; path: number[] }
+  | { id: number; type: 'actionEVs'; path: number[] }
+  | { id: number; type: 'equity'; ranges: Range[]; board: number[]; dead: number[] };
+
+export interface NodeView {
+  kind: 'action' | 'chance' | 'fold' | 'showdown';
+  player: number;
+  actions: { kind: string; amount: number; label: string }[];
+  cards: number[];
+  board: number[];
+  pot: number;
+  invested: [number, number];
+  hands: [Int32Array, Int32Array];
+  reach: [Float32Array, Float32Array];
+  ev: [Float32Array, Float32Array];
+  strategy: Float32Array | null;
+}
+
+let solver: PostflopSolver | null = null;
+let stopFlag = false;
+const post = (msg: unknown) => (self as unknown as Worker).postMessage(msg);
+
+self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
+  const req = e.data;
+  try {
+    switch (req.type) {
+      case 'build': {
+        solver = null;
+        const s = new PostflopSolver(req.config);
+        const bytes = s.memoryEstimate();
+        if (bytes > req.maxBytes) {
+          post({ id: req.id, error: `Tree needs ~${(bytes / 1e6).toFixed(0)} MB (limit ${(req.maxBytes / 1e6).toFixed(0)} MB). Use fewer bet sizes, a lower raise cap, narrower ranges, or start on a later street.` });
+          return;
+        }
+        s.allocate();
+        solver = s;
+        post({ id: req.id, result: { bytes, actionNodes: s.actionNodeCount, hands: [s.hands[0].length, s.hands[1].length] } });
+        return;
+      }
+      case 'solve': {
+        if (!solver) throw new Error('Build a tree first');
+        stopFlag = false;
+        const t0 = Date.now();
+        let last = null;
+        const chunk = 10;
+        for (let done = 0; done < req.maxIter && !stopFlag;) {
+          const n = Math.min(chunk, req.maxIter - done);
+          for (let i = 0; i < n; i++) solver.step();
+          done += n;
+          const ex = solver.exploitability();
+          last = { iteration: solver.iterations, exploitability: ex, exploitabilityPct: (100 * ex) / solver.cfg.startingPot, ms: Date.now() - t0 };
+          post({ id: req.id, progress: last });
+          if (last.exploitabilityPct <= req.targetPct) break;
+          await new Promise((r) => setTimeout(r, 0)); // let 'stop' messages through
+        }
+        post({ id: req.id, result: last });
+        return;
+      }
+      case 'stop':
+        stopFlag = true;
+        post({ id: req.id, result: true });
+        return;
+      case 'node': {
+        if (!solver) throw new Error('No solved tree');
+        const info = solver.nodeInfo(req.path);
+        const n = info.node as any;
+        const view: NodeView = {
+          kind: solver.nodeKind(info.node), player: n.player ?? -1,
+          actions: n.actions ? n.actions.map((a: any) => ({ ...a })) : [],
+          cards: n.cards ?? [], board: n.board, pot: n.pot, invested: [...n.invested] as [number, number],
+          hands: [solver.hands[0], solver.hands[1]], reach: info.reach, ev: info.ev as [Float32Array, Float32Array],
+          strategy: info.strategy,
+        };
+        post({ id: req.id, result: view });
+        return;
+      }
+      case 'actionEVs': {
+        if (!solver) throw new Error('No solved tree');
+        post({ id: req.id, result: solver.actionEVs(req.path) });
+        return;
+      }
+      case 'equity': {
+        post({ id: req.id, result: computeEquity(req.ranges, req.board, req.dead) });
+        return;
+      }
+    }
+  } catch (err) {
+    post({ id: req.id, error: (err as Error).message ?? String(err) });
+  }
+};

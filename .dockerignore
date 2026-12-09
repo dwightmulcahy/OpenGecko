@@ -2,3 +2,6 @@
 !scripts/
 !src/
 !server.mjs
+!package.json
+!package-lock.json
+!vite.config.mjs

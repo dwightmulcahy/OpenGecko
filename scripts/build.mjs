@@ -1,10 +1,13 @@
 // Usage: node scripts/build.mjs <web|offline>   (OUT_DIR overrides dist/<edition>)
 //
+// Bundles src/ with Vite (vite.config.mjs): "web" is multi-file and CSP-friendly, "offline" is a
+// single self-contained index.html. Then writes build.json / changelog.json and embeds build info.
+//
 // Build metadata (shown by the version label / About dialog in the UI):
 //   APP_VERSION  release version, e.g. 1.4.2 or v1.4.2 (release workflow); empty -> "dev"
 //   GIT_SHA      commit; if empty, read from GIT_DIR (compose.yaml mounts .git for local builds)
 //   REPOSITORY   owner/repo on GitHub (release workflow); else GITHUB_REPOSITORY, else GIT_DIR's origin
-import { cp, rm, writeFile, mkdir, readFile } from 'node:fs/promises';
+import { writeFile, readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const edition = process.argv[2];
@@ -46,22 +49,31 @@ const repo = process.env.REPOSITORY || process.env.GITHUB_REPOSITORY || (await g
 const repository = /^[\w.-]+\/[\w.-]+$/.test(repo) ? `https://github.com/${repo}` : '';
 const info = { edition, version, commit, repository, builtAt: new Date().toISOString() };
 
-await rm(out, { recursive: true, force: true });
-await mkdir(out, { recursive: true });
-await cp(path.join(root, 'src'), out, { recursive: true });
+const BUILD_INFO = /(<script type="application\/json" id="build-info">)[\s\S]*?(<\/script>)/;
+// Fail fast (before bundling) if the page lost the placeholder the version label reads.
+if (!BUILD_INFO.test(await read(path.join(root, 'src', 'index.html')))) {
+  throw new Error('index.html is missing <script type="application/json" id="build-info">');
+}
+
+const { build } = await import('vite');
+await build({
+  configFile: path.join(root, 'vite.config.mjs'),
+  mode: edition,
+  logLevel: 'warn',
+  build: { outDir: out, emptyOutDir: true },
+});
 await writeFile(path.join(out, 'build.json'), JSON.stringify(info, null, 2) + '\n');
 // "What's new" notes: the release workflow writes src/changelog.json (scripts/build_changelog.py)
 // before building; other builds get an empty placeholder so the dialog says "No release notes yet."
 const changelog = path.join(out, 'changelog.json');
-if (!(await read(changelog))) {
-  await writeFile(changelog, JSON.stringify({ current: version, repository: repository ? repo : '', releases: [] }) + '\n');
-}
+const notes = await read(path.join(root, 'src', 'changelog.json'));
+await writeFile(changelog, (notes || JSON.stringify({ current: version, repository: repository ? repo : '', releases: [] })) + '\n');
 // Embed in the page too, so the label works without a fetch (e.g. the offline edition).
 // "<" is escaped so the JSON can't close the <script> element.
 const html = path.join(out, 'index.html');
 const page = await readFile(html, 'utf8');
 const embedded = page.replace(
-  /(<script type="application\/json" id="build-info">)[\s\S]*?(<\/script>)/,
+  BUILD_INFO,
   (_, open, close) => open + JSON.stringify(info).replace(/</g, '\\u003c') + close,
 );
 if (embedded === page) throw new Error('index.html is missing <script type="application/json" id="build-info">');

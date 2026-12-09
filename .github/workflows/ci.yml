@@ -56,6 +56,10 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
       - run: npm ci
+      - name: Type-check
+        run: npm run typecheck
+      - name: Engine unit tests (vitest)
+        run: npm test
       - run: npm run build:web
       - run: npm run build:offline
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -72,6 +76,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci   # tests/test_build.py runs scripts/build.mjs, which needs Vite
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
