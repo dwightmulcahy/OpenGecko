@@ -56,7 +56,7 @@ Large flop trees are refused by the memory guard.
 - [ ] Suit isomorphism and 16-bit compressed storage for flop trees
 - [ ] Node locking, saving/loading solves, hand-history import
 - [ ] Solver-generated preflop charts
-- [x] ICM push/fold (3-handed) with chip-EV comparison
+- [x] ICM push/fold (3-handed) with chip-EV comparison, [validated against published results](docs/icm-validation.md)
 - [ ] ICM postflop, bubble with more players, MTT and Spin trees (#5)
 
 ## Version label, Build information and What's new

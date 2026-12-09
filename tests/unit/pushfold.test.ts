@@ -49,3 +49,24 @@ describe('push/fold', () => {
     expect(rangeShare(r.strategy.sbPush)).toBeGreaterThan(0.5);
   });
 });
+
+describe('push/fold vs published results (docs/icm-validation.md)', () => {
+  const ten = { stacks: [10, 10, 10] as [number, number, number], payouts: [0.5, 0.3, 0.2] };
+  const near = (x: number, ref: number, tol = 0.01) => expect(Math.abs(x - ref)).toBeLessThanOrEqual(tol);
+  it('matches TrainingSharks 3-handed 50/30/20 at 10 bb (SB vs BB)', () => {
+    const icm = solvePushFold({ ...ten, mode: 'icm' });
+    near(rangeShare(icm.strategy.sbPush), 0.645);
+    near(rangeShare(icm.strategy.bbCallVsSb), 0.233);
+    near(icm.required.bbCallVsSb!, 0.524, 0.002);
+    const chip = solvePushFold({ ...ten, mode: 'chip' });
+    near(rangeShare(chip.strategy.sbPush), 0.583);
+    near(rangeShare(chip.strategy.bbCallVsSb), 0.374);
+    near(chip.required.bbCallVsSb!, 0.45, 0.002);
+  });
+  it('is close to HoldemResources for the BTN shove and SB call', () => {
+    const icm = solvePushFold({ ...ten, mode: 'icm' });
+    near(rangeShare(icm.strategy.sbCallVsBtn), 0.071);
+    near(rangeShare(icm.strategy.btnPush), 0.27, 0.04); // no overcalls in our model: a little tighter
+  });
+});
+
