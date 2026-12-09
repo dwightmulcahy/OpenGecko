@@ -118,3 +118,19 @@ test('push/fold drill grades an ICM decision and compares ranges', async ({ page
   await expect(page.locator('.pf-compare .grid13')).toHaveCount(2);
   await expect(page.locator('.explain li').first()).toContainText('stacks', { timeout: 30_000 });
 });
+
+test('assessment defers feedback and records unseen-spot answers', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Assessment', exact: true }).click();
+  for (let i = 0; i < 2; i++) {
+    const act = page.locator('.drill .act:enabled').first();
+    await expect(act).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator('.q-prompt')).toContainText('your action', { timeout: 30_000 });
+    await act.click();
+    await expect(page.locator('.verdict')).toHaveCount(0);
+  }
+  await expect.poll(async () => page.evaluate(() => {
+    const ds = JSON.parse(localStorage.getItem('opengecko.learning.v1')).decisions;
+    return ds.filter((d) => d.source === 'assessment' && d.assessmentId).length;
+  }), { timeout: 30_000 }).toBeGreaterThanOrEqual(2);
+});

@@ -284,7 +284,7 @@ export function conceptViews(p: LearningProfile, now: number, cfg: SelectionConf
   const mastery: Map<string, Mastery> = computeAllMastery(p.decisions, { now, leaks });
   const byConcept = new Map<string, DecisionRecord[]>();
   for (const d of p.decisions) {
-    if (!d.grade || d.grade === 'unscorable') continue;
+    if (!d.grade || d.grade === 'unscorable' || d.source === 'assessment') continue; // unseen-spot answers stay out of bucket stats
     for (const t of d.concepts) { const l = byConcept.get(t.id); if (l) l.push(d); else byConcept.set(t.id, [d]); }
   }
   const clock = { now, hand: p.handClock ?? 0 };
@@ -308,7 +308,7 @@ export function conceptViews(p: LearningProfile, now: number, cfg: SelectionConf
 
 /** Pick history from stored decisions (selection metadata when present, else the primary concept). */
 export function historyOf(decisions: DecisionRecord[], n = 200): PickRecord[] {
-  return decisions.slice(-n).filter((d) => !d.migrated).map((d) => ({
+  return decisions.filter((d) => !d.migrated && d.source !== 'assessment').slice(-n).map((d) => ({
     concept: d.selection?.concept ?? d.concepts.find((t) => t.primary)?.id ?? '',
     classId: d.selection?.classId, bucket: d.selection?.bucket, key: d.scenario.key, familyKey: d.scenario.familyKey,
     kind: d.scenario.kind, street: d.spot.street, position: d.spot.heroPos,

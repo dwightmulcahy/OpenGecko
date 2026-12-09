@@ -14,6 +14,24 @@ export interface LearningConfig {
   schedule: ScheduleConfig;
   selection: SelectionConfig;
   variation: VariationConfig;
+  assessment: AssessmentConfig;
+}
+
+/** Held-out assessment pool (issue #23). */
+export interface AssessmentConfig {
+  /** Share of every generator's family space reserved for assessment. */
+  heldOutShare: number;
+  /** Salt for the partition hash; bump to re-draw the pool. */
+  poolVersion: string;
+  size: number;
+  everyDays: number;
+  everyDecisions: number;
+  /** Training decisions before the first (baseline) assessment is offered. */
+  baselineAfter: number;
+  /** Transfer gap (training − unseen quality) that triggers a warning. */
+  gapWarning: number;
+  minSamples: number;
+  bootstrap: number;
 }
 
 export type VariationKind = 'exact' | 'near' | 'concept' | 'contrast';
@@ -178,11 +196,12 @@ export const DEFAULTS: LearningConfig = {
     coverageBonus: 0.1, mixCorrection: 10, recent: 20, weakMastery: 40, masteredAbove: 80, newConfidence: 0.4, adaptRate: 0.3,
   },
   variation: { shares: { exact: 0.1, near: 0.4, concept: 0.35, contrast: 0.15 }, maxTries: 8, minSpr: 0.5 },
+  assessment: { heldOutShare: 0.15, poolVersion: 'v1', size: 30, everyDays: 7, everyDecisions: 300, baselineAfter: 20, gapWarning: 0.15, minSamples: 8, bootstrap: 1000 },
 };
 
 /** Fills gaps from DEFAULTS and clamps numbers to sane ranges. */
-export type LearningConfigInput = Partial<Omit<LearningConfig, 'tagger' | 'grading' | 'leaks' | 'mastery' | 'schedule' | 'selection' | 'variation'>> & {
-  tagger?: Partial<TaggerConfig>; grading?: Partial<GradingConfig>; leaks?: Partial<LeakConfig>; mastery?: Partial<MasteryConfig>; schedule?: Partial<ScheduleConfig>; selection?: Partial<SelectionConfig>; variation?: Partial<VariationConfig>;
+export type LearningConfigInput = Partial<Omit<LearningConfig, 'tagger' | 'grading' | 'leaks' | 'mastery' | 'schedule' | 'selection' | 'variation' | 'assessment'>> & {
+  tagger?: Partial<TaggerConfig>; grading?: Partial<GradingConfig>; leaks?: Partial<LeakConfig>; mastery?: Partial<MasteryConfig>; schedule?: Partial<ScheduleConfig>; selection?: Partial<SelectionConfig>; variation?: Partial<VariationConfig>; assessment?: Partial<AssessmentConfig>;
 };
 
 export function resolveConfig(partial: LearningConfigInput = {}): LearningConfig {
@@ -192,6 +211,7 @@ export function resolveConfig(partial: LearningConfigInput = {}): LearningConfig
     schedule: { ...DEFAULTS.schedule, ...partial.schedule },
     selection: { ...DEFAULTS.selection, ...partial.selection },
     variation: { ...DEFAULTS.variation, ...partial.variation },
+    assessment: { ...DEFAULTS.assessment, ...partial.assessment },
   };
   const clamp = (x: unknown, lo: number, hi: number, d: number) => (typeof x === 'number' && Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d);
   c.maxDecisions = Math.round(clamp(c.maxDecisions, 100, 10_000, DEFAULTS.maxDecisions));

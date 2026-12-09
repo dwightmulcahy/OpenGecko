@@ -8,6 +8,8 @@ import type { ActionRecord, DecisionRecord, LegacyGrade, ScenarioKind, SpotFeatu
 export interface CaptureInput {
   kind: ScenarioKind;
   mode?: TrainingMode;
+  source?: 'training' | 'assessment';
+  assessmentId?: string;
   selection?: DecisionRecord['selection'];
   sessionId: string;
   /** Exact scenario identity (same spot, same combo). */
@@ -79,7 +81,7 @@ function buildUntagged(c: CaptureInput): DecisionRecord {
     ...c.spot, board, potBb, facingBb,
   };
   return {
-    id: newId(c.rng, c.t), t: c.t ?? Date.now(), sessionId: c.sessionId, mode: c.mode ?? 'random', source: 'training',
+    id: newId(c.rng, c.t), t: c.t ?? Date.now(), sessionId: c.sessionId, mode: c.mode ?? 'random', source: c.source ?? 'training', ...(c.assessmentId ? { assessmentId: c.assessmentId } : {}),
     scenario: { kind: c.kind, key: c.key, familyKey: familyKey(c.kind, c.family), ...(c.variationOf ? { variationOf: c.variationOf } : {}), ...(c.variation ? { variation: c.variation } : {}) },
     spot, actions: c.actions, chosen: c.chosen, evLossBb: loss, evLossNorm: norm.loss, ...(norm.approx ? { evApprox: true as const } : {}), legacyGrade: c.legacyGrade ?? 'good',
     concepts: [], ...(c.selection ? { selection: c.selection } : {}), decisionMs: c.decisionMs, priorEncounters: c.priorEncounters, solver: c.solver,

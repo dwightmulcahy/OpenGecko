@@ -5,6 +5,7 @@ import { resolveSpot, type ChartSpot } from '../data/charts';
 import { DEFAULTS, type VariationConfig, type VariationKind } from './config';
 import { boardTexture, stackBand, textureCode } from './features';
 import type { Rng } from './rng';
+import { allowedFor } from './assessment';
 
 // ------------------------------------------------------------------ variation kind
 
@@ -140,7 +141,7 @@ const comboOf = (cls: number, rng: Rng) => pickOne(CLASS_COMBOS[cls], rng)!;
  * - contrast: same spot (or a related one) with a neighbouring class whose correct action differs;
  * - exact: the original scenario.
  */
-export function preflopVariation(orig: PreflopScenario, kind: VariationKind, concept: string, charts: ChartSpot[], rng: Rng, cfg: VariationConfig = DEFAULTS.variation) {
+export function preflopVariation(orig: PreflopScenario, kind: VariationKind, concept: string, charts: ChartSpot[], rng: Rng, cfg: VariationConfig = DEFAULTS.variation, source: 'training' | 'assessment' = 'training') {
   const spot = charts.find((s) => s.id === orig.spotId);
   if (!spot) return null;
   if (kind === 'exact') return { value: orig, evidence: 'exact repeat', attempts: 1 };
@@ -164,6 +165,7 @@ export function preflopVariation(orig: PreflopScenario, kind: VariationKind, con
   };
   const validate = (x: PreflopScenario): PredicateResult => {
     if (x.key === orig.key) return { ok: false, evidence: 'same exact scenario' };
+    if (!allowedFor(source, x.familyKey)) return { ok: false, evidence: 'family belongs to the other (training / assessment) partition' };
     if (kind === 'near' && x.correct !== orig.correct) return { ok: false, evidence: `correct action changed (${x.correct})` };
     if (kind === 'contrast' && x.correct === orig.correct) return { ok: false, evidence: `correct action unchanged (${x.correct})` };
     const s = charts.find((c) => c.id === x.spotId)!;

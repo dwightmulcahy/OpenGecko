@@ -12,7 +12,7 @@ export const LEVEL_LABEL: Record<MasteryLevel, string> = {
 };
 export type ConfidenceLabel = 'low' | 'medium' | 'high';
 
-export interface Evidence { id: string; t: number; weight: number; recency: number; quality: number; first: boolean; familyKey: string; grade?: string }
+export interface Evidence { id: string; t: number; weight: number; recency: number; quality: number; first: boolean; familyKey: string; grade?: string; assessment?: boolean }
 
 export interface Mastery {
   concept: string;
@@ -53,7 +53,8 @@ export function evidenceFor(concept: string, decisions: DecisionRecord[], now: n
     const critical = d.grade === 'critical';
     out.push({
       id: d.id, t: d.t, weight: tag.weight * (critical ? cfg.criticalWeight : 1), recency: 0.5 ** (age / cfg.halfLifeDays),
-      quality: quality(d, cfg), first: d.priorEncounters === 0, familyKey: d.scenario.familyKey, grade: d.grade,
+      quality: quality(d, cfg), first: d.priorEncounters === 0 || d.source === 'assessment', familyKey: d.scenario.familyKey, grade: d.grade,
+      ...(d.source === 'assessment' ? { assessment: true } : {}),
     });
   }
   return out.sort((a, b) => a.t - b.t);
@@ -68,12 +69,14 @@ function smoothed(ev: Evidence[], center: number, k: number) {
 
 export function computeMastery(concept: string, decisions: DecisionRecord[], opts: { now: number; leaks?: Leak[]; cfg?: MasteryConfig }): Mastery {
   const cfg = opts.cfg ?? DEFAULTS.mastery, now = opts.now;
-  const ev = evidenceFor(concept, decisions, now, cfg);
+  const all = evidenceFor(concept, decisions, now, cfg);
+  // assessment answers (unseen spots) feed only the transfer term T, never the training estimates
+  const ev = all.filter((e) => !e.assessment);
   const prior = cfg.priorAlpha / (cfg.priorAlpha + cfg.priorBeta), k0 = cfg.priorAlpha + cfg.priorBeta;
   const p = smoothed(ev, prior, k0);
   // familiar vs first-encounter (transfer) quality, each shrunk toward the overall estimate
   const pFamiliar = smoothed(ev.filter((e) => !e.first), p, k0);
-  const transfer = smoothed(ev.filter((e) => e.first), p, k0);
+  const transfer = smoothed(all.filter((e) => e.first), p, k0);
   // variety
   const families = new Set(ev.map((e) => e.familyKey)).size;
   const variety = Math.min(1, families / cfg.varietyFamilies);

@@ -308,3 +308,6 @@ dialog.about .about-actions button.primary { color: var(--accent-ink); }
 .progress-note { margin-top: -6px; }
 
 .trainer .row.filters { margin-top: 8px; gap: 8px; }
+.trainer .warn { color: #fbbf24; font-size: 13px; }
+.assess-summary h3 { margin-top: 0; }
+.trainer .unseen .acc-row { grid-template-columns: 80px 1fr auto; }
