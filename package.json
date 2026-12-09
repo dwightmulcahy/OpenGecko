@@ -4,14 +4,26 @@
   "private": true,
   "type": "module",
   "license": "MIT",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
+    "dev": "vite --config vite.config.mjs",
     "build:web": "node scripts/build.mjs web",
     "build:offline": "node scripts/build.mjs offline",
     "start": "node server.mjs",
-    "test:smoke": "playwright test"
+    "typecheck": "tsc",
+    "test": "vitest run",
+    "test:smoke": "playwright test",
+    "bench": "tsx scripts/bench.ts"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.2"
-  }
+    "@playwright/test": "^1.65.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^7.3.8",
+    "vite-plugin-singlefile": "^2.3.4",
+    "vitest": "^5.1.2"
+  },
+  "description": "Open-source GTO poker solver and trainer that runs in the browser"
 }

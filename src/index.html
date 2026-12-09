@@ -4,21 +4,24 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OpenGecko</title>
+  <meta name="description" content="Open-source GTO poker solver and trainer: preflop charts, postflop CFR solver, equity calculator and drills.">
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./app.css">
   <!-- "What's new": release notes from changelog.json (bundled at release time by scripts/build_changelog.py) -->
-  <script src="./whats-new.js" data-src="changelog.json" data-key="app.seenVersion" defer></script>
+  <script src="./whats-new.js" data-src="changelog.json" data-key="opengecko.seenVersion" defer></script>
 </head>
 <body>
   <header class="topbar">
-    <h1 id="title">OpenGecko</h1>
-    <!-- Version label: click for "What's new" (src/whats-new.js); build details are under About (src/about.mjs) -->
+    <h1 id="title"><span class="logo" aria-hidden="true">◆</span>OpenGecko <small>open-source GTO trainer</small></h1>
+    <nav class="tabs" id="tabs" aria-label="Sections"></nav>
+    <span class="spacer"></span>
+    <!-- Version label: click for "What's new" (public/whats-new.js); build details are under About (about.mjs) -->
     <button type="button" class="build-version" id="buildVersion" data-whats-new hidden></button>
     <button type="button" class="about-link" id="aboutLink" hidden>About</button>
   </header>
   <main id="main"></main>
+  <footer>MIT licensed · solver: Discounted CFR in a Web Worker · everything runs in your browser</footer>
   <!-- Filled in by scripts/build.mjs -->
   <script type="application/json" id="build-info">{}</script>
-  <script type="module" src="./app.mjs"></script>
+  <script type="module" src="./main.ts"></script>
 </body>
 </html>

@@ -8,6 +8,10 @@ ARG APP_VERSION=
 ARG GIT_SHA=
 ARG REPOSITORY=
 WORKDIR /app
+# Vite bundles the app; dev dependencies stay in this stage only
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY vite.config.mjs ./
 COPY scripts ./scripts
 COPY src ./src
 RUN --mount=type=bind,from=git,target=/git \

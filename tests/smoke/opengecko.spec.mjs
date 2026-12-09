@@ -1,0 +1,45 @@
+import { test, expect } from '@playwright/test';
+
+// Runs against the hardened container (strict CSP: default-src 'self'), so these also catch
+// inline scripts/styles or blob: workers sneaking into the web edition.
+let errors = [];
+test.beforeEach(async ({ page }) => {
+  errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+});
+test.afterEach(() => {
+  expect(errors).toEqual([]);
+});
+
+test('ranges tab shows a 13x13 chart', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('body')).toHaveAttribute('data-ready', 'true');
+  await expect(page.locator('.preflop .grid13 .cell')).toHaveCount(169);
+  await page.getByRole('button', { name: 'BTN open', exact: true }).click();
+  await expect(page.locator('.preflop h2')).toContainText('BTN open');
+});
+
+test('solver solves the river example and browses the tree', async ({ page }) => {
+  await page.goto('/#solver');
+  await page.getByRole('button', { name: 'Solve', exact: true }).click();
+  await expect(page.locator('.solve-status')).toContainText('Done', { timeout: 60_000 });
+  await expect(page.locator('.browser .actions .act')).not.toHaveCount(0);
+  await page.locator('.browser .actions .act').first().click();
+  await expect(page.locator('.crumbs .crumb')).toHaveCount(2);
+});
+
+test('equity calculator computes an exact flop result', async ({ page }) => {
+  await page.goto('/#equity');
+  await page.locator('.equity .cards-input').first().fill('Ah7d2c');
+  await page.getByRole('button', { name: 'Calculate' }).click();
+  await expect(page.locator('.eq-row')).toHaveCount(2, { timeout: 30_000 });
+  await expect(page.locator('.eq-results')).toContainText('Exact enumeration');
+});
+
+test('preflop drill grades an answer', async ({ page }) => {
+  await page.goto('/#trainer');
+  await page.locator('.drill .act').first().click();
+  await expect(page.locator('.verdict')).toBeVisible();
+  await expect(page.locator('.stats')).toContainText('Hands');
+});
