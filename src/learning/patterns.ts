@@ -1,7 +1,7 @@
 // Recurring-pattern detection across decisions (issue #24). Messages are shown only after an answer,
 // at most once per 20 decisions per pattern, and never hint at what comes next.
 import { CONCEPT_BY_ID } from './concepts';
-import { DEFAULTS, type LeakConfig } from './config';
+import { cfg as conf, type LeakConfig } from './config';
 import { isMissGrade, severity } from './grading';
 import { binomialTwoSided, bucketConcept, detectLeaks, leakBucket } from './leaks';
 import type { DecisionRecord, Grade } from './types';
@@ -28,11 +28,12 @@ const DIRECTIONS: [string, string, string, string][] = [
 ];
 
 export function detectPatterns(decisions: DecisionRecord[], cfg: { leaks?: LeakConfig; window?: number; minCostly?: number; minDirection?: number; alpha?: number } = {}): Pattern[] {
-  const window = cfg.window ?? 50, minCostly = cfg.minCostly ?? 3, minDirection = cfg.minDirection ?? 8, alpha = cfg.alpha ?? 0.05;
+  const pc = conf().patterns;
+  const window = cfg.window ?? pc.window, minCostly = cfg.minCostly ?? pc.minCostly, minDirection = cfg.minDirection ?? pc.minDirection, alpha = cfg.alpha ?? conf().leaks.alpha;
   const ds = decisions.filter(scored);
   const out: Pattern[] = [];
   // 1. frequency leaks (binomial, from grading)
-  for (const l of detectLeaks(ds, cfg.leaks ?? DEFAULTS.leaks)) {
+  for (const l of detectLeaks(ds, cfg.leaks ?? conf().leaks)) {
     out.push({
       id: `freq|${l.concept}|${l.familyKey}|${l.group}`, kind: 'frequency', concept: l.concept, familyKey: l.familyKey, strength: 1 - l.pValue,
       message: `Over your last ${l.n} ${familyText(l.familyKey)} (${name(l.concept)}), you ${l.group === 'fold' ? 'folded' : l.group === 'passive' ? 'checked or called' : 'bet or raised'} ${Math.round(l.playerRate * 100)}%; the solver does ~${Math.round(l.solverRate * 100)}%.`,
@@ -79,7 +80,7 @@ export function detectPatterns(decisions: DecisionRecord[], cfg: { leaks?: LeakC
  * The pattern to show after the current answer: one related to this decision's concepts if any,
  * not shown in the last `gap` decisions. `shown` maps pattern id → decision count when last shown.
  */
-export function nextPattern(patterns: Pattern[], d: DecisionRecord, shown: Record<string, number>, decisionCount: number, gap = 20): Pattern | null {
+export function nextPattern(patterns: Pattern[], d: DecisionRecord, shown: Record<string, number>, decisionCount: number, gap = conf().patterns.showEvery): Pattern | null {
   const tags = new Set(d.concepts.map((t) => t.id));
   const fresh = patterns.filter((p) => decisionCount - (shown[p.id] ?? -Infinity) >= gap);
   return fresh.find((p) => tags.has(p.concept)) ?? null;

@@ -2,7 +2,7 @@
 // catalog, config and a seeded RNG fully determine a pick. The pick's reason is logged, never shown
 // before the answer.
 import { CONCEPT_BY_ID } from './concepts';
-import { DEFAULTS, type Bucket, type BucketWeights, type SelectionConfig } from './config';
+import { cfg as conf, type Bucket, type BucketWeights, type SelectionConfig } from './config';
 import { isMissGrade } from './grading';
 import { computeAllMastery, type Mastery } from './mastery';
 import type { Leak } from './leaks';
@@ -72,14 +72,14 @@ export interface Pick {
 const NEUTRAL: ConceptView = { mastery: 50, confidence: 0, seen: 0, severity: 0, errorRate: 0.5, recentMajor: false, overdue: 0 };
 
 /** The bucket a concept naturally belongs to. */
-export function bucketOf(v: ConceptView, cfg: SelectionConfig = DEFAULTS.selection): Exclude<Bucket, 'challenge'> {
+export function bucketOf(v: ConceptView, cfg: SelectionConfig = conf().selection): Exclude<Bucket, 'challenge'> {
   if (v.seen === 0) return 'new';
   if (v.recentMajor || (v.mastery <= cfg.weakMastery && v.confidence >= cfg.newConfidence)) return 'weak';
   if (v.confidence < cfg.newConfidence) return 'new';
   return v.mastery > cfg.masteredAbove ? 'mastered' : 'partial';
 }
 
-export function priorityOf(concept: string, v: ConceptView, cfg: SelectionConfig = DEFAULTS.selection) {
+export function priorityOf(concept: string, v: ConceptView, cfg: SelectionConfig = conf().selection) {
   const w = cfg.priority;
   const terms = {
     severity: v.severity, errorRate: v.errorRate, mastery: 1 - v.mastery / 100, overdue: v.overdue,
@@ -100,7 +100,7 @@ function softmaxPick<T>(items: T[], score: (x: T) => number, temperature: number
 const uniform = <T>(items: T[], rng: Rng) => items[Math.floor(rng() * items.length)];
 
 /** Concepts excluded by the share and run caps. */
-export function cappedConcepts(history: PickRecord[], cfg: SelectionConfig = DEFAULTS.selection): Set<string> {
+export function cappedConcepts(history: PickRecord[], cfg: SelectionConfig = conf().selection): Set<string> {
   const out = new Set<string>();
   const win = history.slice(-(cfg.window - 1)), counts = new Map<string, number>();
   for (const h of win) counts.set(h.concept, (counts.get(h.concept) ?? 0) + 1);
@@ -118,7 +118,7 @@ function distances(history: PickRecord[]) {
   return d;
 }
 
-export function pick(state: SelectState, catalog: CatalogEntry[], cfg: SelectionConfig = DEFAULTS.selection, rng: Rng): Pick | null {
+export function pick(state: SelectState, catalog: CatalogEntry[], cfg: SelectionConfig = conf().selection, rng: Rng): Pick | null {
   const entries = catalog.filter((e) => (!state.format || state.format === 'any' || e.format === state.format) && (!state.kind || state.kind === 'any' || e.kind === state.kind));
   if (!entries.length) return null;
   const view = (c: string) => state.concepts.get(c) ?? NEUTRAL;
@@ -249,21 +249,21 @@ function chooseClass(pool: CatalogEntry[], h: PickRecord[], cfg: SelectionConfig
 }
 
 /** Challenge difficulty level: starts at 0.5 and steps up 0.1 after every 3 good answers in a row in challenge mode. */
-export function challengeLevel(decisions: DecisionRecord[], start = 0.5): number {
+export function challengeLevel(decisions: DecisionRecord[], start = conf().difficulty.challengeStart, step = conf().difficulty.challengeStep, after = conf().difficulty.challengeStepAfter): number {
   let streak = 0;
   for (let i = decisions.length - 1; i >= 0; i--) {
     const d = decisions[i];
     if (d.mode !== 'challenge') continue;
     if (d.grade === 'optimal' || d.grade === 'acceptable') streak++; else break;
   }
-  return Math.min(1, start + 0.1 * Math.floor(streak / 3));
+  return Math.min(1, start + step * Math.floor(streak / after));
 }
 
 /**
  * Slowly adapts the bucket weights between sessions (EMA): high mean mastery shifts 10 points from
  * Weak to Challenge and New; a session error rate above 40% shifts 10 points from Challenge and New to Partial.
  */
-export function adaptWeights(current: BucketWeights, stats: { meanMastery: number; errorRate: number }, cfg: SelectionConfig = DEFAULTS.selection): BucketWeights {
+export function adaptWeights(current: BucketWeights, stats: { meanMastery: number; errorRate: number }, cfg: SelectionConfig = conf().selection): BucketWeights {
   const target = { ...cfg.buckets };
   if (stats.meanMastery > 70) {
     const m = Math.min(0.1, target.weak);
@@ -281,7 +281,7 @@ export function adaptWeights(current: BucketWeights, stats: { meanMastery: numbe
 }
 
 /** Per-concept views (mastery, recent errors, due reviews) from a profile. */
-export function conceptViews(p: LearningProfile, now: number, cfg: SelectionConfig = DEFAULTS.selection, leaks?: Leak[]): Map<string, ConceptView> {
+export function conceptViews(p: LearningProfile, now: number, cfg: SelectionConfig = conf().selection, leaks?: Leak[]): Map<string, ConceptView> {
   const mastery: Map<string, Mastery> = computeAllMastery(p.decisions, { now, leaks });
   const byConcept = new Map<string, DecisionRecord[]>();
   for (const d of p.decisions) {

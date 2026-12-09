@@ -1,6 +1,7 @@
 // Range painting and frequency estimation drills (issue #27). Pure truth extraction and scoring.
 import { CLASS_COMBOS, NUM_COMBOS, classOfCombo } from '../engine/cards';
 import type { Grade } from './types';
+import { cfg as conf } from './config';
 
 /** Combos per class index (6 pairs, 4 suited, 12 offsuit). */
 export const CLASS_SIZE = CLASS_COMBOS.map((c) => c.length);
@@ -23,9 +24,9 @@ export function frequencyTruth(strategy: ArrayLike<number>[], reach: ArrayLike<n
 }
 
 /** Absolute error in points → grade: ±5 optimal, ±10 acceptable, ±20 minor, else moderate. */
-export function gradeFrequency(estimate: number, truth: number): { grade: Grade; errorPts: number } {
+export function gradeFrequency(estimate: number, truth: number, pts = conf().drills.freqGradePts): { grade: Grade; errorPts: number } {
   const errorPts = Math.abs(estimate - truth) * 100;
-  return { errorPts, grade: errorPts <= 5 ? 'optimal' : errorPts <= 10 ? 'acceptable' : errorPts <= 20 ? 'minor' : 'moderate' };
+  return { errorPts, grade: errorPts <= pts[0] ? 'optimal' : errorPts <= pts[1] ? 'acceptable' : errorPts <= pts[2] ? 'minor' : 'moderate' };
 }
 
 /** Frequency by hand group (e.g. value / draws / air from the solver's hand categories), reach-weighted. */
@@ -86,7 +87,7 @@ export interface PaintScore {
  * scores don't inflate with the size of the empty part of the grid. Symmetric in painted ↔ truth
  * for pure (0/1) truths.
  */
-export function scorePaint(painted: ArrayLike<number>, truth: ArrayLike<number>, mixedLo = 0.3, mixedHi = 0.7): PaintScore {
+export function scorePaint(painted: ArrayLike<number>, truth: ArrayLike<number>, mixedLo = conf().drills.paintMixed[0], mixedHi = conf().drills.paintMixed[1], grades = conf().drills.paintGrades): PaintScore {
   let err = 0, denom = 0, extra = 0, missing = 0;
   const diff: Diff[] = [], worst: PaintScore['worst'] = [];
   for (let i = 0; i < 169; i++) {
@@ -101,6 +102,6 @@ export function scorePaint(painted: ArrayLike<number>, truth: ArrayLike<number>,
     else diff.push('correct');
   }
   const score = denom ? 1 - err / denom : 1;
-  const grade: Grade = score >= 0.9 ? 'optimal' : score >= 0.8 ? 'acceptable' : score >= 0.65 ? 'minor' : score >= 0.5 ? 'moderate' : 'major';
+  const grade: Grade = score >= grades[0] ? 'optimal' : score >= grades[1] ? 'acceptable' : score >= grades[2] ? 'minor' : score >= grades[3] ? 'moderate' : 'major';
   return { score, extra: Math.round(extra), missing: Math.round(missing), diff, grade, worst: worst.sort((a, b) => b.combos - a.combos).slice(0, 5) };
 }

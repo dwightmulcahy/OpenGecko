@@ -26,17 +26,19 @@ import { WARMUP_WEIGHTS, hintFor, phaseOf, sessionSummary, stageOf, unseenConcep
 import { allowedFor, assessmentDue, assessmentResults, isHeldOut, pickFamily, planAssessment, seenFamilies, trainingVsUnseen, transferGaps } from '../learning/assessment';
 import { stackBand } from '../learning/features';
 import { boardForTexture, generateValidated, holds, preflopScenario, preflopVariation, pushfoldClass, pushfoldParams, sampleKind } from '../learning/variation';
-import type { VariationKind } from '../learning/config';
+import { DEFAULTS, cfg as lcfg, type LearningConfigInput, type VariationKind } from '../learning/config';
 import { challengeLevel, conceptViews, historyOf, pick, reviewTargets, type CatalogEntry, type Pick } from '../learning/select';
 import { detectLeaks } from '../learning/leaks';
 import { learningLog } from '../learning/log';
 import { CONCEPTS, CONCEPT_BY_ID } from '../learning/concepts';
+import { openSettings } from './settings';
 import { postflopEntries, preflopEntries, pushfoldEntries, rangeDrillEntries } from './catalog';
 import { classTruth, frequencyTruth, gradeFrequency, groupBreakdown, scorePaint } from '../learning/rangedrills';
 import { progressView } from './progress';
 import { buildDecision, comboVsClass, configHash, familyKey, nutShare, postflopFamily, pushfoldFamily } from '../learning/capture';
 import type { ActionRecord, DecisionRecord, Grade as Grade6, ReviewItem, ScenarioKind, Street, TrainingMode } from '../learning/types';
 import { riskPremium } from '../learning/features';
+import { updateSettings } from './learningStore';
 import { clearSchedule, combosOfClass, dueReviews, encountersOf, getLearningProfile, patchRecordedDecision, recordDecision, scheduledCount, selectionWeights, sessionId } from './learningStore';
 import { PF_PRESETS, PF_SEATS, explainPushFold, pfFrames, pickClass, randomScenario, scenarioForFamily } from './pushfold';
 
@@ -102,14 +104,20 @@ export function trainerView(): HTMLElement {
   const prefs = (() => { try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') as Record<string, string>; } catch { return {}; } })();
   let mode: TrainingMode | 'history' | 'progress' = (MODES.some(([m]) => m === prefs.mode) ? prefs.mode : 'adaptive') as TrainingMode | 'history' | 'progress';
   let drill = (['any', 'preflop', 'postflop', 'pushfold', 'range'].includes(prefs.drill) ? prefs.drill : 'any') as 'any' | ScenarioKind;
-  let format = (['any', 'cash', 'tournament'].includes(prefs.format) ? prefs.format : 'any') as 'any' | 'cash' | 'tournament';
+  // learning settings live in the profile (they follow the player); older per-browser prefs migrate once
+  {
+    const legacy: LearningConfigInput = {};
+    if (['any', 'cash', 'tournament'].includes(prefs.format)) legacy.focus = { format: prefs.format as 'any' };
+    if (['short', 'standard', 'full'].includes(prefs.feedback)) legacy.feedback = { ...legacy.feedback, detail: prefs.feedback as 'short' };
+    if (prefs.confidence) legacy.feedback = { ...legacy.feedback, confidencePrompt: prefs.confidence !== 'off' };
+    if (prefs.why) legacy.feedback = { ...legacy.feedback, predictExplainRate: prefs.why === 'off' ? 0 : DEFAULTS.feedback.predictExplainRate };
+    if (prefs.sessions) legacy.session = { structured: prefs.sessions !== 'off' };
+    if (prefs.sessionSize) legacy.session = { ...legacy.session, length: Number(prefs.sessionSize) };
+    if (Object.keys(legacy).length) updateSettings(legacy);
+  }
+  let format = lcfg().focus.format;
   let focus = prefs.focus || 'post.pot_odds';
-  let feedbackLevel = (['short', 'standard', 'full'].includes(prefs.feedback) ? prefs.feedback : 'standard') as DetailLevel;
-  let confidenceOn = prefs.confidence !== 'off';
-  let sessionsOn = prefs.sessions !== 'off';
-  let sessionSize = [10, 20, 30, 50].includes(Number(prefs.sessionSize)) ? Number(prefs.sessionSize) : 20;
-  let whyOn = prefs.why !== 'off';
-  const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify({ mode, drill, format, focus, feedback: feedbackLevel, confidence: confidenceOn ? 'on' : 'off', why: whyOn ? 'on' : 'off', sessions: sessionsOn ? 'on' : 'off', sessionSize })); } catch { /* ignore */ } };
+  const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify({ mode, drill, focus })); } catch { /* ignore */ } };
   /** The selector's current pick; drill generators aim at it. */
   let currentPick: Pick | null = null;
   /** Structured session (issue #28): adaptive mode only. */
@@ -164,21 +172,12 @@ export function trainerView(): HTMLElement {
 
   const drillSel = h('select', { 'aria-label': 'Drill', onchange: (e: Event) => { drill = (e.target as HTMLSelectElement).value as typeof drill; savePrefs(); renderMode(); next(); } },
     ...([['any', 'All drills'], ['preflop', 'Preflop'], ['postflop', 'Postflop'], ['pushfold', 'Push/fold (ICM)'], ['range', 'Range drills']] as const).map(([v, l]) => h('option', { value: v, selected: drill === v }, l)));
-  const formatSel = h('select', { 'aria-label': 'Format', onchange: (e: Event) => { format = (e.target as HTMLSelectElement).value as typeof format; savePrefs(); next(); } },
+  const formatSel = h('select', { 'aria-label': 'Format', onchange: (e: Event) => { format = (e.target as HTMLSelectElement).value as typeof format; updateSettings({ focus: { format } }); next(); } },
     ...([['any', 'Any format'], ['cash', 'Cash'], ['tournament', 'Tournament']] as const).map(([v, l]) => h('option', { value: v, selected: format === v }, l)));
   const conceptSel = h('select', { 'aria-label': 'Concept', onchange: (e: Event) => { focus = (e.target as HTMLSelectElement).value; savePrefs(); next(); } },
     ...CONCEPTS.filter((c) => c.id !== 'pf.4bet').map((c) => h('option', { value: c.id, selected: focus === c.id }, c.name)));
 
-  const feedbackSel = h('select', { 'aria-label': 'Feedback detail', title: 'How much feedback to show after each answer', onchange: (e: Event) => { feedbackLevel = (e.target as HTMLSelectElement).value as DetailLevel; savePrefs(); } },
-    ...([['short', 'Feedback: short'], ['standard', 'Feedback: standard'], ['full', 'Feedback: full']] as const).map(([v, l]) => h('option', { value: v, selected: feedbackLevel === v }, l)));
-
-  const toggle = (label: string, title: string, get: () => boolean, set: (v: boolean) => void) => h('label', { class: 'toggle', title },
-    h('input', { type: 'checkbox', checked: get(), onchange: (e: Event) => { set((e.target as HTMLInputElement).checked); savePrefs(); } }), ' ' + label);
-  const confToggle = toggle('Rate confidence', 'Say how sure you are before seeing the answer', () => confidenceOn, (v) => { confidenceOn = v; });
-  const sessionToggle = toggle('Sessions', 'Adaptive mode in sessions: warm-up, main block, close, then a summary', () => sessionsOn, (v) => { sessionsOn = v; sess = null; });
-  const sizeSel = h('select', { 'aria-label': 'Session length', onchange: (e: Event) => { sessionSize = Number((e.target as HTMLSelectElement).value); if (sess) sess.size = sessionSize; savePrefs(); } },
-    ...[10, 20, 30, 50].map((n) => h('option', { value: String(n), selected: sessionSize === n }, `${n} hands`)));
-  const whyToggle = toggle('Why questions', 'Sometimes answer why before you act (postflop)', () => whyOn, (v) => { whyOn = v; });
+  const settingsBtn = h('button', { class: 'ghost sm', title: 'Learning settings', onclick: () => openSettings(() => { format = lcfg().focus.format; formatSel.value = format; sess = null; next(); }) }, '⚙ Settings');
 
   function renderMode() {
     clear(modeSeg, ...MODES.map(([m, label, title]) => h('button', { class: mode === m ? 'on' : '', title, onclick: () => { mode = m; savePrefs(); renderMode(); next(); } }, label)));
@@ -295,8 +294,9 @@ export function trainerView(): HTMLElement {
     const worked = ((prof.settings as { workedShown?: Record<string, boolean> }).workedShown ??= {});
     // structured sessions: warm-up → main → close (due reviews, then one new concept as a worked example) → summary
     let phase: Phase = 'main', weights = selectionWeights(leaks), focusConcept = focus, targets: ReturnType<typeof reviewTargets> | undefined;
-    if (m === 'adaptive' && sessionsOn) {
-      if (!sess) sess = { id: `${sessionId}-${Date.now().toString(36)}`, size: sessionSize, count: 0, before: computeAllMastery(prof.decisions, { now, leaks }) };
+    if (m === 'adaptive' && !lcfg().adaptive.enabled) m = 'random'; // adaptive off: uniform drills
+    if (m === 'adaptive' && lcfg().session.structured) {
+      if (!sess) sess = { id: `${sessionId}-${Date.now().toString(36)}`, size: lcfg().session.length, count: 0, before: computeAllMastery(prof.decisions, { now, leaks }) };
       if (sess.count >= sess.size) return showSessionSummary();
       phase = phaseOf(sess.count, sess.size);
       if (phase === 'warmup') weights = WARMUP_WEIGHTS;
@@ -762,7 +762,7 @@ export function trainerView(): HTMLElement {
     }
     // predict, then explain: about 1 in 6 adaptive / concept decisions, only when the truth is unambiguous
     let why: WhyQuestion | null = null;
-    if (whyOn && !full && (mode === 'adaptive' || mode === 'concept') && Math.random() < 1 / 6) {
+    if (!full && (mode === 'adaptive' || mode === 'concept') && Math.random() < lcfg().feedback.predictExplainRate) {
       try {
         const heroR = emptyRange(); heroR[k] = 1;
         const heroRange = emptyRange(), villRange = emptyRange();
@@ -966,7 +966,7 @@ export function trainerView(): HTMLElement {
         ...options.map((o) => h('tr', null, h('td', null, o.label), h('td', null, pct(o.freq, 0)), Number.isFinite(o.ev) ? h('td', null, fmt(o.ev, 2)) : null))),
       h('p', null, `The solver mostly plays ${best.label} (${pct(best.freq, 0)}). Check: pick the action the solver prefers.`)) : null;
     // help stage: one solver-backed clue on request (caps the decision's quality at 3 of 5)
-    const hintText = !isAssess && stageNow === 'help' && hintInput ? hintFor(hintInput) : null;
+    const hintText = !isAssess && lcfg().feedback.hints && stageNow === 'help' && hintInput ? hintFor(hintInput) : null;
     const hintBox = h('div', { class: 'hint' });
     const hintBtn = hintText ? h('button', { class: 'ghost sm', onclick: () => { hintUsed = true; hintBtn!.remove(); clear(hintBox, h('b', null, 'Hint: '), hintText); learningLog.emit('hint.used', { concept: currentPick?.concept }); } }, 'Hint') : null;
     const metaOn = mode !== 'assessment' && mode !== 'random' && !hand; // never in assessment; off in Random and full hands
@@ -974,7 +974,7 @@ export function trainerView(): HTMLElement {
     const choose = (i: number) => {
       if (clickAt) return;
       clickAt = performance.now();
-      if (!metaOn || !confidenceOn) { answer(i); return; }
+      if (!metaOn || !lcfg().feedback.confidencePrompt) { answer(i); return; }
       buttons.querySelectorAll('button').forEach((b, k) => { b.disabled = true; if (k === i) b.classList.add('chosen'); });
       const done = (c?: 1 | 2 | 3) => { pendingConfidence = c; answer(i); };
       const res = stage.querySelector('.q-result') as HTMLElement;
@@ -1237,7 +1237,7 @@ export function trainerView(): HTMLElement {
     const d = prof.decisions.find((x) => x.id === id);
     if (!d || !d.grade || d.grade === 'unscorable') return;
     const fb = buildFeedback(d, { stackAlternatives: stackAlts ? await stackAlts.catch(() => []) : [] });
-    const level = feedbackLevel;
+    const level: DetailLevel = lcfg().feedback.detail;
     const parts: Node[] = [];
     if (level !== 'short' || fb.why.length) parts.push(h('h4', null, 'Concepts'), h('ul', { class: 'explain' }, ...(level === 'short' ? fb.why.slice(0, 1) : fb.why).map((l) => h('li', null, l))));
     if (level !== 'short' && fb.flips.length) parts.push(h('h4', null, 'What would change it'), h('ul', { class: 'explain' }, ...fb.flips.map((l) => h('li', null, l))));
@@ -1286,7 +1286,7 @@ export function trainerView(): HTMLElement {
   renderMode(); next(); renderStats();
   return h('section', { class: 'view trainer' },
     h('div', { class: 'panel' }, h('div', { class: 'row wrap' }, modeSeg, h('span', { class: 'spacer' }), animToggle),
-      h('div', { class: 'row wrap filters' }, drillSel, formatSel, conceptSel, feedbackSel, confToggle, whyToggle, sessionToggle, sizeSel, spotFilter, pfPresetSel, newSpotBtn, fullToggle), stage),
+      h('div', { class: 'row wrap filters' }, drillSel, formatSel, conceptSel, settingsBtn, spotFilter, pfPresetSel, newSpotBtn, fullToggle), stage),
     statsEl);
 }
 

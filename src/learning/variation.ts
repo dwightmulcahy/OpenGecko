@@ -2,7 +2,7 @@
 // A variation is used only when its concept predicate holds on the solver/chart output.
 import { CLASS_COMBOS, NUM_COMBOS, classOfCombo, className, COMBO_C1, COMBO_C2 } from '../engine/cards';
 import { resolveSpot, type ChartSpot } from '../data/charts';
-import { DEFAULTS, type VariationConfig, type VariationKind } from './config';
+import { cfg as conf, type VariationConfig, type VariationKind } from './config';
 import { boardTexture, stackBand, textureCode } from './features';
 import type { Rng } from './rng';
 import { allowedFor } from './assessment';
@@ -13,7 +13,7 @@ import { allowedFor } from './assessment';
  * Samples a variation kind for a review pick. Exact repeats only in Review Mistakes mode or the
  * first review after a critical miss; contrast pairs only right after a normal (near/concept) variation.
  */
-export function sampleKind(rng: Rng, opts: { allowExact: boolean; lastKind?: VariationKind | null }, cfg: VariationConfig = DEFAULTS.variation): VariationKind {
+export function sampleKind(rng: Rng, opts: { allowExact: boolean; lastKind?: VariationKind | null }, cfg: VariationConfig = conf().variation): VariationKind {
   const allowed = (Object.keys(cfg.shares) as VariationKind[]).filter((k) =>
     cfg.shares[k] > 0 && (k !== 'exact' || opts.allowExact) && (k !== 'contrast' || opts.lastKind === 'near' || opts.lastKind === 'concept'));
   const total = allowed.reduce((a, k) => a + cfg.shares[k], 0);
@@ -71,7 +71,7 @@ const PREDICATES: Record<string, (i: PredicateInput) => PredicateResult> = {
 };
 
 /** Does the scenario still test `concept`? Concepts without a predicate hold by default. */
-export function holds(concept: string, input: PredicateInput, cfg: VariationConfig = DEFAULTS.variation): PredicateResult {
+export function holds(concept: string, input: PredicateInput, cfg: VariationConfig = conf().variation): PredicateResult {
   if (input.kind === 'postflop' && input.spr != null && input.spr < cfg.minSpr) return { ok: false, evidence: `SPR ${input.spr.toFixed(2)} below ${cfg.minSpr}` };
   const p = PREDICATES[concept];
   return p ? p(input) : { ok: true, evidence: 'no predicate for this concept' };
@@ -86,7 +86,7 @@ export function correctAction(actions: { kind: string; freq: number }[]): string
 }
 
 /** Generate → validate → retry, falling back after `maxTries`. */
-export function generateValidated<T>(make: (attempt: number) => T | null, validate: (x: T) => PredicateResult, cfg: VariationConfig = DEFAULTS.variation):
+export function generateValidated<T>(make: (attempt: number) => T | null, validate: (x: T) => PredicateResult, cfg: VariationConfig = conf().variation):
   { value: T; evidence: string; attempts: number } | { value: null; attempts: number; rejected: string[] } {
   const rejected: string[] = [];
   for (let i = 0; i < cfg.maxTries; i++) {
@@ -141,7 +141,7 @@ const comboOf = (cls: number, rng: Rng) => pickOne(CLASS_COMBOS[cls], rng)!;
  * - contrast: same spot (or a related one) with a neighbouring class whose correct action differs;
  * - exact: the original scenario.
  */
-export function preflopVariation(orig: PreflopScenario, kind: VariationKind, concept: string, charts: ChartSpot[], rng: Rng, cfg: VariationConfig = DEFAULTS.variation, source: 'training' | 'assessment' = 'training') {
+export function preflopVariation(orig: PreflopScenario, kind: VariationKind, concept: string, charts: ChartSpot[], rng: Rng, cfg: VariationConfig = conf().variation, source: 'training' | 'assessment' = 'training') {
   const spot = charts.find((s) => s.id === orig.spotId);
   if (!spot) return null;
   if (kind === 'exact') return { value: orig, evidence: 'exact repeat', attempts: 1 };

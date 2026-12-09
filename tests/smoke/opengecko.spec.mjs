@@ -217,3 +217,21 @@ test('a structured session starts with a worked example and ends with a summary'
   const ids = await page.evaluate(() => [...new Set(JSON.parse(localStorage.getItem('opengecko.learning.v1')).decisions.map((d) => d.sessionId))]);
   expect(ids).toHaveLength(1);
 });
+
+test('learning settings: simple and advanced, saved with the profile, reset works', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: '⚙ Settings' }).click();
+  const dlg = page.locator('.settings-modal');
+  await expect(dlg).toBeVisible();
+  await dlg.locator('label', { hasText: 'Review intensity' }).locator('select').selectOption('intense');
+  await dlg.locator('summary', { hasText: 'Advanced' }).click();
+  await dlg.locator('input[data-path="selection.temperature"]').fill('9');
+  await dlg.locator('input[data-path="selection.temperature"]').dispatchEvent('change');
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('opengecko.learning.v1')).settings.config);
+  expect(saved.schedule.frequencyMultiplier).toBe(1.4);
+  await expect(dlg.locator('input[data-path="selection.temperature"]')).toHaveValue('2'); // clamped to its range
+  await dlg.getByRole('button', { name: 'Reset to defaults' }).click();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('opengecko.learning.v1')).settings.config)).toBeUndefined();
+  await dlg.getByRole('button', { name: 'Done' }).click();
+  await expect(page.locator('.drill .act').first()).toBeVisible({ timeout: 30_000 });
+});

@@ -1,5 +1,6 @@
 // Confidence ratings and predict-then-explain ("why") questions (issue #26). Pure.
 import type { DecisionRecord, SpotFeatures } from './types';
+import { cfg as conf } from './config';
 
 export type Confidence = 1 | 2 | 3;
 export const CONFIDENCE_LABEL: Record<Confidence, string> = { 1: 'Guess', 2: 'Fairly sure', 3: 'Certain' };
@@ -82,7 +83,7 @@ export const WHY_TEMPLATES: { id: string; concept: string; make: (i: WhyInput, m
 ];
 
 /** The first computable question, preferring the template for `concept`. */
-export function whyQuestion(i: WhyInput, concept?: string, minMargin = 0.1): WhyQuestion | null {
+export function whyQuestion(i: WhyInput, concept?: string, minMargin = conf().feedback.whyMargin): WhyQuestion | null {
   const order = [...WHY_TEMPLATES].sort((a, b) => Number(b.concept === concept) - Number(a.concept === concept));
   for (const t of order) { const q = t.make(i, minMargin); if (q) return q; }
   return null;

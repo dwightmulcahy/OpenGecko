@@ -1,6 +1,6 @@
 // Concept-level spaced repetition (issue #20). Items are (concept, decision family); the selector
 // (#21) picks *some* scenario that tests a due item. Pure: clock and RNG are injected.
-import { DEFAULTS, type ScheduleConfig } from './config';
+import { cfg as conf, type ScheduleConfig } from './config';
 import { randInt, type Rng } from './rng';
 import { isMissGrade } from './grading';
 import { confidentMiss } from './metacognition';
@@ -13,7 +13,7 @@ const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x
 
 export interface Clock { now: number; hand: number }
 
-export function newItem(concept: string, familyKey: string, kind: ScenarioKind, clock: Clock, rng: Rng, cfg: ScheduleConfig = DEFAULTS.schedule): ReviewItem {
+export function newItem(concept: string, familyKey: string, kind: ScenarioKind, clock: Clock, rng: Rng, cfg: ScheduleConfig = conf().schedule): ReviewItem {
   const it: ReviewItem = {
     key: itemKey(concept, familyKey), concept, familyKey, kind, step: 0, ease: cfg.easeStart, dueHand: null, dueAt: null, interval: 0,
     createdAt: clock.now, reps: 0, lapses: 0, lastQuality: null, lastReviewAt: null, pending: [], history: [], stability: null, difficulty: null,
@@ -22,23 +22,23 @@ export function newItem(concept: string, familyKey: string, kind: ScenarioKind, 
 }
 
 /** Sets the due time for the item's current step. */
-export function setDue(it: ReviewItem, clock: Clock, rng: Rng, cfg: ScheduleConfig = DEFAULTS.schedule): ReviewItem {
+export function setDue(it: ReviewItem, clock: Clock, rng: Rng, cfg: ScheduleConfig = conf().schedule): ReviewItem {
   const hs = cfg.handSteps;
   if (it.step < hs.length) {
     const [lo, hi] = hs[it.step];
-    it.interval = randInt(rng, lo, hi);
+    it.interval = Math.max(1, Math.round(randInt(rng, lo, hi) / cfg.frequencyMultiplier));
     it.dueHand = clock.hand + it.interval;
     it.dueAt = null;
   } else {
     const base = cfg.daySteps[Math.min(it.step - hs.length, cfg.daySteps.length - 1)];
-    it.interval = base * (it.ease / cfg.easeStart) * DAY;
+    it.interval = (base * (it.ease / cfg.easeStart) * DAY) / cfg.frequencyMultiplier;
     it.dueAt = clock.now + it.interval;
     it.dueHand = null;
   }
   return it;
 }
 
-export const maxStep = (cfg: ScheduleConfig = DEFAULTS.schedule) => cfg.handSteps.length + cfg.daySteps.length - 1;
+export const maxStep = (cfg: ScheduleConfig = conf().schedule) => cfg.handSteps.length + cfg.daySteps.length - 1;
 
 export function isDue(it: ReviewItem, clock: Clock) {
   return it.dueHand !== null ? clock.hand >= it.dueHand : it.dueAt !== null && clock.now >= it.dueAt;
@@ -55,7 +55,7 @@ export function overdueRatio(it: ReviewItem, clock: Clock): number {
  * ≥ 4 moves up a step (5 also raises ease), 3 holds (ease − 0.05), ≤ 2 goes back (ease − 0.2):
  * to step 0 for major/critical (q ≤ 1), two steps for moderate (q = 2).
  */
-export function applyReview(it: ReviewItem, q: number, clock: Clock, rng: Rng, cfg: ScheduleConfig = DEFAULTS.schedule): ReviewItem {
+export function applyReview(it: ReviewItem, q: number, clock: Clock, rng: Rng, cfg: ScheduleConfig = conf().schedule): ReviewItem {
   const before = it.step;
   if (q >= 4) {
     it.step = Math.min(maxStep(cfg), it.step + 1);
@@ -76,7 +76,7 @@ export function applyReview(it: ReviewItem, q: number, clock: Clock, rng: Rng, c
 }
 
 /** A spot is "mixed" when at least two actions are played ≥ `mixedFreq` of the time. */
-export const isMixedSpot = (d: Pick<DecisionRecord, 'actions'>, cfg: ScheduleConfig = DEFAULTS.schedule) =>
+export const isMixedSpot = (d: Pick<DecisionRecord, 'actions'>, cfg: ScheduleConfig = conf().schedule) =>
   d.actions.filter((a) => (a.freq ?? 0) >= cfg.mixedFreq).length >= 2;
 
 export interface ScheduleEvent { type: 'created' | 'reviewed' | 'buffered'; key: string; q?: number; step?: number }
@@ -87,7 +87,7 @@ export interface ScheduleEvent { type: 'created' | 'reviewed' | 'buffered'; key:
  * - Reviews on mixed-strategy spots are buffered and applied as one update after `mixedWindow`.
  * - A miss (minor or worse) on a concept/family with no item creates one at step 0.
  */
-export function onDecision(p: LearningProfile, d: DecisionRecord, now: number, rng: Rng, cfg: ScheduleConfig = DEFAULTS.schedule): ScheduleEvent[] {
+export function onDecision(p: LearningProfile, d: DecisionRecord, now: number, rng: Rng, cfg: ScheduleConfig = conf().schedule): ScheduleEvent[] {
   const sched = (p.schedule ??= []);
   p.handClock = (p.handClock ?? 0) + 1;
   const clock: Clock = { now, hand: p.handClock };
@@ -124,7 +124,7 @@ export function onDecision(p: LearningProfile, d: DecisionRecord, now: number, r
 }
 
 /** Due items, most overdue first. */
-export function dueItems(p: LearningProfile, now: number, filter: (it: ReviewItem) => boolean = () => true, cfg: ScheduleConfig = DEFAULTS.schedule): ReviewItem[] {
+export function dueItems(p: LearningProfile, now: number, filter: (it: ReviewItem) => boolean = () => true, cfg: ScheduleConfig = conf().schedule): ReviewItem[] {
   const clock: Clock = { now, hand: p.handClock ?? 0 };
   return (p.schedule ?? []).filter((it) => filter(it) && isDue(it, clock))
     .map((it) => [it, overdueRatio(it, clock)] as const).sort((a, b) => b[1] - a[1]).map(([it]) => it);
@@ -132,7 +132,7 @@ export function dueItems(p: LearningProfile, now: number, filter: (it: ReviewIte
 
 export interface ScheduleExplanation { key: string; step: number; stepLabel: string; ease: number; lastQuality: number | null; due: string; history: ReviewItem['history'] }
 
-export function explainSchedule(it: ReviewItem, clock: Clock, cfg: ScheduleConfig = DEFAULTS.schedule): ScheduleExplanation {
+export function explainSchedule(it: ReviewItem, clock: Clock, cfg: ScheduleConfig = conf().schedule): ScheduleExplanation {
   const hs = cfg.handSteps.length;
   const stepLabel = it.step < hs ? `hand step ${it.step + 1} of ${hs}` : `${cfg.daySteps[Math.min(it.step - hs, cfg.daySteps.length - 1)]}-day step`;
   const due = it.dueHand !== null

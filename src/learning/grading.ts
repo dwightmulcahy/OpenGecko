@@ -1,5 +1,5 @@
 // Six-level grading with normalised EV loss (issue #18). Pure; thresholds come from config.
-import { DEFAULTS, type GradingConfig } from './config';
+import { cfg as conf, type GradingConfig } from './config';
 import type { ActionRecord, DecisionRecord, Grade, LegacyGrade, ScenarioKind } from './types';
 
 export const GRADES: Grade[] = ['optimal', 'acceptable', 'minor', 'moderate', 'major', 'critical'];
@@ -23,7 +23,7 @@ export interface NormalizedLoss { loss: number | null; approx: boolean }
  * - push/fold: prize-pool share lost / the average stack's share (1 / players), with EVs in % of the pool;
  * - preflop charts (no EVs): (max freq − chosen freq) × `chartLossScale`, flagged approximate.
  */
-export function normalizedLoss(kind: ScenarioKind, actions: ActionRecord[], chosen: number, opts: { pot?: number; players?: number }, cfg: GradingConfig = DEFAULTS.grading): NormalizedLoss {
+export function normalizedLoss(kind: ScenarioKind, actions: ActionRecord[], chosen: number, opts: { pot?: number; players?: number }, cfg: GradingConfig = conf().grading): NormalizedLoss {
   const evs = actions.map((a) => a.ev);
   const mine = evs[chosen];
   const known = evs.filter((x): x is number => x !== null && Number.isFinite(x));
@@ -53,7 +53,7 @@ export interface GradeInput {
 
 export interface GradeResult { grade: Grade | 'unscorable'; tolerance: number; reason: string }
 
-export function gradeDecision(g: GradeInput, cfg: GradingConfig = DEFAULTS.grading): GradeResult {
+export function gradeDecision(g: GradeInput, cfg: GradingConfig = conf().grading): GradeResult {
   const a = g.actions[g.chosen];
   const expl = g.exploitabilityPct != null && Number.isFinite(g.exploitabilityPct) ? g.exploitabilityPct / 100 : 0;
   const tolerance = Math.max(cfg.tolerance, 2 * expl);
@@ -82,7 +82,7 @@ export function gradeDecision(g: GradeInput, cfg: GradingConfig = DEFAULTS.gradi
 }
 
 /** Grades a stored decision record. */
-export function gradeRecord(d: DecisionRecord, cfg: GradingConfig = DEFAULTS.grading): GradeResult {
+export function gradeRecord(d: DecisionRecord, cfg: GradingConfig = conf().grading): GradeResult {
   return gradeDecision({
     actions: d.actions, chosen: d.chosen, loss: d.evLossNorm, exploitabilityPct: d.solver.exploitabilityPct,
     heroEquity: d.spot.heroEquity, facing: d.spot.facingBb > 0,
