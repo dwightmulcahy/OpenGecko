@@ -1,5 +1,7 @@
 // Learning engine data model (issue #16). Pure data: no DOM, no storage.
 
+/** Six-level grade (issue #18); `unscorable` is stored separately as grade: 'unscorable'. */
+export type Grade = 'optimal' | 'acceptable' | 'minor' | 'moderate' | 'major' | 'critical';
 export type LegacyGrade = 'perfect' | 'good' | 'inaccuracy' | 'mistake';
 export type TrainingMode = 'adaptive' | 'weakness' | 'review' | 'concept' | 'assessment' | 'random' | 'challenge';
 export type ScenarioKind = 'preflop' | 'postflop' | 'pushfold';
@@ -72,6 +74,9 @@ export interface DecisionRecord {
   evLossBb: number | null;
   /** Loss normalised by pot (or prize-pool share): see issue #18. */
   evLossNorm: number | null;
+  grade?: Grade | 'unscorable';
+  /** Loss came from chart frequencies, not EVs: kept out of EV trend charts. */
+  evApprox?: true;
   legacyGrade: LegacyGrade;
   concepts: ConceptTag[];
   /** Tagger version that produced `concepts` (records are re-tagged when it changes). */

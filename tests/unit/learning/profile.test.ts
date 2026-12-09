@@ -55,8 +55,9 @@ describe('capture', () => {
   });
   it('leaves EV loss unknown for frequency-only spots and scales push/fold pool loss', () => {
     expect(evLoss([{ label: 'a', kind: 'raise', freq: 1, ev: null }], 0)).toBeNull();
+    expect(decision(3, { kind: 'preflop', actions: [{ label: 'Raise', kind: 'raise', freq: 1, ev: null }, { label: 'Fold', kind: 'fold', freq: 0, ev: null }], chosen: 1 })).toMatchObject({ evLossNorm: 0.015, evApprox: true, grade: 'minor' });
     const pf = decision(2, { kind: 'pushfold', actions: [{ label: 'Fold', kind: 'fold', freq: 0, ev: 30 }, { label: 'All-in', kind: 'allin', freq: 1, ev: 31.5 }], chosen: 0 });
-    expect(pf.evLossNorm).toBeCloseTo(0.015);
+    expect(pf.evLossNorm).toBeCloseTo(0.045); // 1.5% of the pool / (1/3 average share)
     expect(pf.spot.format).toBe('tournament');
   });
   it('measures combo vs class deviations and nut shares', () => {

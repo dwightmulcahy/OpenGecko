@@ -16,6 +16,7 @@ import { ReviewQueue, explainPostflop, explainPreflop, getRating, rate, resetRat
 import { newHandId, saveHand, type HandRecord, type ReplayStep } from './history';
 import { historyView } from './replayView';
 import { PF_NODE_INFO, type PFResult } from '../engine/pushfold';
+import { GRADE_LABEL } from '../learning/grading';
 import { buildDecision, comboVsClass, configHash, nutShare, postflopFamily, pushfoldFamily } from '../learning/capture';
 import type { ActionRecord } from '../learning/types';
 import { riskPremium } from '../learning/features';
@@ -49,6 +50,8 @@ const streetOf = (board: number[]) => STREET(board.length) as DrillRecord['stree
 interface Option { label: string; kind: string; color: string; freq: number; ev: number }
 interface ResultArgs {
   grade: Grade; options: Option[]; chosen: number; note: string;
+  /** Six-level grade label from the learning engine; falls back to the four-level text. */
+  label?: string;
   explain: Promise<string[]>; extra?: HTMLElement | null; review: boolean;
   next: { label: string; run: () => void };
   street: string; position: string;
@@ -78,7 +81,7 @@ export function trainerView(): HTMLElement {
   const actionsOf = (opts: Option[]): ActionRecord[] => opts.map((o) => ({ label: o.label, kind: o.kind, freq: Number.isFinite(o.freq) ? o.freq : null, ev: Number.isFinite(o.ev) ? o.ev : null }));
   /** Records a learning-engine decision; never lets a capture bug break the drill. */
   const capture = (build: () => Parameters<typeof buildDecision>[0]) => {
-    try { const d = buildDecision(build()); recordDecision(d); return d.id; } catch (e) { console.warn('learning capture failed', e); return null; }
+    try { const d = buildDecision(build()); recordDecision(d); return d; } catch (e) { console.warn('learning capture failed', e); return null; }
   };
   const stage = h('div', { class: 'drill' });
   const statsEl = h('div', { class: 'panel stats' });
@@ -131,13 +134,10 @@ export function trainerView(): HTMLElement {
     const [r, c] = classOfCombo(combo);
 
     const answer = (i: number) => {
-      const grade = gradeOf(options[i].freq, Math.max(...options.map((o) => o.freq)), null);
-      record({ t: Date.now(), mode: 'preflop', category: spot.name, grade, evLoss: NaN, street: 'Preflop', position: spot.hero, potType: spot.group, review: !!due });
-      if (isMiss(grade)) preQ.add({ spotId: spot.id, combo });
       const cls = className(r, c), fam = [spot.id, cls];
       const clsIdx = new Int16Array(NUM_COMBOS).map((_, k) => { const [a, b] = classOfCombo(k); return a * 13 + b; });
-      capture(() => ({
-        kind: 'preflop', sessionId, key: `${spot.id}:${combo}`, family: fam, actions: actionsOf(options), chosen: i, legacyGrade: grade,
+      const d = capture(() => ({
+        kind: 'preflop', sessionId, key: `${spot.id}:${combo}`, family: fam, actions: actionsOf(options), chosen: i,
         spot: { street: 'preflop', heroPos: spot.hero, villainPos: spot.villain ?? null, players: spot.villain ? 2 : 6, effStackBb: 100,
           potBb: spot.villain ? 1.5 + open : 1.5, facingBb: spot.villain ? open - (spot.hero === 'BB' ? 1 : spot.hero === 'SB' ? 0.5 : 0) : 0,
           line: spot.villain ? [`${spot.villain} Raise ${open}`] : [], heroCards, handClass: cls, spotId: spot.id, spotGroup: spot.group,
@@ -145,6 +145,9 @@ export function trainerView(): HTMLElement {
         decisionMs: decisionMs(), priorEncounters: encountersOf(`preflop:${fam.join(':')}`),
         solver: { engine: 'chart', version: '1', configHash: configHash(spot.id) },
       }));
+      const grade = d?.legacyGrade ?? gradeOf(options[i].freq, Math.max(...options.map((o) => o.freq)), null);
+      record({ t: Date.now(), mode: 'preflop', category: spot.name, grade, evLoss: NaN, street: 'Preflop', position: spot.hero, potType: spot.group, review: !!due }, d?.grade === 'unscorable');
+      if (isMiss(grade)) preQ.add({ spotId: spot.id, combo });
       const g = new RangeGrid();
       g.render((rr, cc) => {
         const ks = CLASS_COMBOS[rr * 13 + cc];
@@ -165,7 +168,7 @@ export function trainerView(): HTMLElement {
         }
         return explainPreflop(className(r, c), spot.hero, spot.villain, options, share, eq);
       })();
-      showResult({ grade, options, chosen: i, note: `${className(r, c)} in ${spot.name}`, explain, review: !!due, street: 'Preflop', position: spot.hero,
+      showResult({ grade, label: d?.grade ? GRADE_LABEL[d.grade] : undefined, options, chosen: i, note: `${className(r, c)} in ${spot.name}`, explain, review: !!due, street: 'Preflop', position: spot.hero,
         extra: h('div', null, h('h4', null, 'Whole range'), h('div', { class: 'grid-wrap small' }, g.el)),
         next: { label: 'Next hand', run: next } });
     };
@@ -206,17 +209,17 @@ export function trainerView(): HTMLElement {
     const answer = (i: number) => {
       const lossPool = Math.max(0, Math.max(options[0].ev, options[1].ev) - options[i].ev); // % of the prize pool
       // 0.2% of the pool ≈ "good", 1% ≈ "inaccuracy" (scaled onto the shared grading thresholds)
-      const grade = gradeOf(options[i].freq, Math.max(options[0].freq, options[1].freq), lossPool * 5);
       const eff = Math.min(...sc.stacks), fam = pushfoldFamily(sc.preset.id, sc.node, sc.stacks[info.hero]);
-      capture(() => ({
-        kind: 'pushfold', sessionId, key: `${sc.preset.id}:${sc.node}:${sc.stacks.join('-')}:${name}`, family: fam, actions: actionsOf(options), chosen: i, legacyGrade: grade,
+      const d = capture(() => ({
+        kind: 'pushfold', sessionId, key: `${sc.preset.id}:${sc.node}:${sc.stacks.join('-')}:${name}`, family: fam, actions: actionsOf(options), chosen: i,
         spot: { street: 'preflop', heroPos: heroSeat, players: 3, effStackBb: eff, potBb: 1.5, heroCards, handClass: name, spotGroup: sc.preset.id,
           icm: { payouts: [...sc.preset.payouts], stacks: [...sc.stacks], node: sc.node, chipFreq: chipR.strategy[sc.node][ci], icmFreq: pushFreq,
             riskPremium: CALL_PAIRS[sc.node] ? riskPremium(sc.stacks, sc.preset.payouts, ...CALL_PAIRS[sc.node]!) : null } },
         decisionMs: decisionMs(), priorEncounters: encountersOf(`pushfold:${fam.join(':')}`),
         solver: { engine: 'pushfold-fp', version: '1', configHash: configHash(cfg) },
       }));
-      record({ t: Date.now(), mode: 'preflop', category: `Push/fold · ${info.label}`, grade, evLoss: NaN, street: 'Preflop', position: heroSeat, potType: `Push/fold · ${sc.preset.short}`, review: false });
+      const grade = d?.legacyGrade ?? gradeOf(options[i].freq, Math.max(options[0].freq, options[1].freq), lossPool * 5);
+      record({ t: Date.now(), mode: 'preflop', category: `Push/fold · ${info.label}`, grade, evLoss: NaN, street: 'Preflop', position: heroSeat, potType: `Push/fold · ${sc.preset.short}`, review: false }, d?.grade === 'unscorable');
       const villainIdx = sc.node === 'sbCallVsBtn' || sc.node === 'bbCallVsBtn' || sc.node === 'bbOvercall' ? 'btnPush' : sc.node === 'bbCallVsSb' ? 'sbPush' : null;
       const explain = (async () => {
         let eq: number | null = null;
@@ -229,7 +232,7 @@ export function trainerView(): HTMLElement {
         }
         return explainPushFold(sc, name, icmR, chipR, ci, eq);
       })();
-      showResult({ grade, options, chosen: i, review: false, explain, street: 'Preflop', position: heroSeat,
+      showResult({ grade, label: d?.grade ? GRADE_LABEL[d.grade] : undefined, options, chosen: i, review: false, explain, street: 'Preflop', position: heroSeat,
         note: `Prize-pool equity lost: ${fmt(lossPool, 2)}% of the pool`, evLabel: 'Equity (% of pool)',
         extra: compareGrids(icmR.strategy[sc.node], chipR.strategy[sc.node], ci, info.act),
         next: { label: 'Next hand', run: next } });
@@ -319,15 +322,11 @@ export function trainerView(): HTMLElement {
       const maxEV = valid.length ? Math.max(...valid.map((o) => o.ev)) : NaN;
       const loss = Number.isFinite(maxEV) && Number.isFinite(options[i].ev) ? Math.max(0, maxEV - options[i].ev) : 0;
       const lossPct = (100 * loss) / v.pot;
-      const grade = gradeOf(options[i].freq, Math.max(...options.map((o) => o.freq)), lossPct);
-      record({ t: Date.now(), mode: 'postflop', category, grade, evLoss: lossPct, street, position: seatOf(hero), potType, review });
-      if (isMiss(grade) && !full) postQ.add({ tree: treeKey(), path: [...path], hero, hi });
-      if (hand) hand.decisions.push({ grade, loss });
       const posH = seatOf(hero), fam = postflopFamily(street.toLowerCase(), posH, line, v.board);
       const heroClass = (() => { const [a, b] = classOfCombo(k); return className(a, b); })();
       const clsOf = v.hands[hero].map((kk) => { const [a, b] = classOfCombo(kk); return a * 13 + b; });
-      const decisionId = capture(() => ({
-        kind: 'postflop', sessionId, key: `${treeKey()}:${path.join('.')}:${hero}:${k}`, family: fam, actions: actionsOf(options), chosen: i, legacyGrade: grade,
+      const d = capture(() => ({
+        kind: 'postflop', sessionId, key: `${treeKey()}:${path.join('.')}:${hero}:${k}`, family: fam, actions: actionsOf(options), chosen: i,
         normPot: v.pot,
         spot: { heroPos: posH, villainPos: seatOf(1 - hero), effStackBb: cfg.effectiveStack, potBb: v.pot, spr: spr, board: [...v.board], line: [...line],
           facingBb: facing, heroCards, handClass: heroClass, spotGroup: potType,
@@ -335,14 +334,18 @@ export function trainerView(): HTMLElement {
         decisionMs: decisionMs(), priorEncounters: encountersOf(`postflop:${fam.join(':')}`),
         solver: { engine: 'dcfr', version: '1', configHash: configHash(cfg), ...(Number.isFinite(session.exploitabilityPct) ? { exploitabilityPct: session.exploitabilityPct } : {}) },
       }));
-      if (decisionId) void (async () => { // range-vs-range features, filled in after the answer
+      const grade = d?.legacyGrade ?? gradeOf(options[i].freq, Math.max(...options.map((o) => o.freq)), lossPct);
+      record({ t: Date.now(), mode: 'postflop', category, grade, evLoss: lossPct, street, position: seatOf(hero), potType, review }, d?.grade === 'unscorable');
+      if (isMiss(grade) && !full) postQ.add({ tree: treeKey(), path: [...path], hero, hi });
+      if (hand) hand.decisions.push({ grade, loss });
+      if (d) void (async () => { // range-vs-range features, filled in after the answer
         try {
           const heroRange = emptyRange(), villRange = emptyRange();
           v.hands[hero].forEach((kk, j) => { heroRange[kk] = v.reach[hero][j]; });
           v.hands[1 - hero].forEach((kk, j) => { villRange[kk] = v.reach[1 - hero][j]; });
           const e = await equityClient.request<EquityResult>({ type: 'equity', ranges: [heroRange, villRange], board: v.board, dead: [] });
           const nh = e.perHand ? nutShare(e.perHand[0], heroRange) : null, nv = e.perHand ? nutShare(e.perHand[1], villRange) : null;
-          patchRecordedDecision(decisionId, { spot: { rangeEquity: [e.equity[0], e.equity[1]], nutShare: nh !== null && nv !== null ? [nh, nv] : null } });
+          patchRecordedDecision(d.id, { spot: { rangeEquity: [e.equity[0], e.equity[1]], nutShare: nh !== null && nv !== null ? [nh, nv] : null } });
         } catch { /* features stay null */ }
       })();
       const freqs = rangeFreqs(v), tot = freqs.reduce((a, b) => a + b, 0);
@@ -354,12 +357,12 @@ export function trainerView(): HTMLElement {
           v.hands[1 - hero].forEach((kk, j) => { vill[kk] = v.reach[1 - hero][j]; });
           const e = await equityClient.request<EquityResult>({ type: 'equity', ranges: [heroR, vill], board: v.board, dead: [] });
           equity = Number.isFinite(e.equity[0]) ? e.equity[0] : null;
-          if (decisionId && equity !== null) patchRecordedDecision(decisionId, { spot: { heroEquity: equity } });
+          if (d && equity !== null) patchRecordedDecision(d.id, { spot: { heroEquity: equity } });
         } catch { /* no equity line */ }
         return explainPostflop({ heroCards, board: v.board, villain: seatOf(1 - hero), options, chosen: i, equity, facing, pot: v.pot,
           rangeFreqs: tot ? v.actions.map((a, ai) => ({ label: a.label, freq: freqs[ai] / tot })) : undefined });
       })();
-      showResult({ grade, options, chosen: i, review, explain, street, position: seatOf(hero),
+      showResult({ grade, label: d?.grade ? GRADE_LABEL[d.grade] : undefined, options, chosen: i, review, explain, street, position: seatOf(hero),
         note: `EV loss: ${fmt(loss, 2)} bb (${fmt(lossPct, 2)}% of pot)`,
         extra: rangeGrid(v, hero, k),
         next: full ? { label: 'Continue hand', run: () => full.onDone(i) } : { label: 'Next hand', run: next } });
@@ -538,9 +541,10 @@ export function trainerView(): HTMLElement {
   }
 
   // ------------------------------------------------------------- shared
-  function record(r: DrillRecord) {
+  /** Stats + rating. Unscorable decisions (noisy or missing solver data) don't move the rating. */
+  function record(r: DrillRecord, unscored = false) {
     addStat(r);
-    lastDelta = rate(r.grade).delta;
+    lastDelta = unscored ? 0 : rate(r.grade).delta;
   }
 
   /**
@@ -606,7 +610,7 @@ export function trainerView(): HTMLElement {
       if (step && rec) { step.explain = lines; if (!hand || rec.end) saveHand(rec); }
     }, () => clear(why));
     clear(res,
-      h('div', { class: 'verdict-row' }, h('div', { class: `verdict v-${a.grade}` }, GRADE_TEXT[a.grade]),
+      h('div', { class: 'verdict-row' }, h('div', { class: `verdict v-${a.grade}` }, a.label ?? GRADE_TEXT[a.grade]),
         h('span', { class: `rating-delta ${lastDelta >= 0 ? 'up' : 'down'}` }, `${lastDelta >= 0 ? '+' : ''}${lastDelta} rating`)),
       h('div', { class: 'muted' }, a.note),
       h('div', { class: 'result-grid' },
