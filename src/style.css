@@ -306,3 +306,5 @@ dialog.about .about-actions button.primary { color: var(--accent-ink); }
 .acct-msg { color: var(--danger); font-size: 13px; min-height: 1em; margin: 8px 0 0; }
 .acct-msg:empty { display: none; }
 .progress-note { margin-top: -6px; }
+
+.trainer .row.filters { margin-top: 8px; gap: 8px; }
