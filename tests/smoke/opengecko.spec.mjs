@@ -136,3 +136,31 @@ test('assessment defers feedback and records unseen-spot answers', async ({ page
     return ds.filter((d) => d.source === 'assessment' && d.assessmentId).length;
   }), { timeout: 30_000 }).toBeGreaterThanOrEqual(2);
 });
+
+test('progress dashboard shows every panel and drills into a concept', async ({ page }) => {
+  await page.goto('/');
+  for (let i = 0; i < 3; i++) {
+    await page.locator('.drill .act:enabled').first().click({ timeout: 30_000 });
+    await page.locator('.q-result button.primary').click();
+  }
+  await page.getByRole('button', { name: 'Progress', exact: true }).click();
+  const titles = page.locator('.progress-view .pv-panel h4');
+  for (const t of ['Mastery by concept', 'Position × street (training quality)', 'Accuracy by street', 'Accuracy by format', 'EV loss per decision, by week',
+    'Most frequent mistakes', 'Most expensive mistakes', 'Improving (14 days)', 'Declining (14 days)', 'Retention', 'Upcoming reviews (14 days)', 'Sessions', 'Assessments (unseen spots)']) {
+    await expect(titles.filter({ hasText: t }).first()).toBeVisible();
+  }
+  await expect(page.locator('.pv-overview .tile')).toHaveCount(5);
+  await page.locator('.m-row').first().click();
+  await expect(page.locator('.drill-down .dd-row').first()).toBeVisible();
+});
+
+test('progress dashboard works at phone width', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.goto('/');
+  await expect(page.locator('.trainer .poker-table')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+  await page.getByRole('button', { name: 'Progress', exact: true }).click();
+  await expect(page.locator('.progress-view')).toBeVisible();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+});

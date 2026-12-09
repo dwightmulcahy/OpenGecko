@@ -312,3 +312,39 @@ dialog.about .about-actions button.primary { color: var(--accent-ink); }
 .assess-summary h3 { margin-top: 0; }
 .trainer .unseen .acc-row { grid-template-columns: 80px 1fr auto; }
 .learn-feedback .pattern { margin-top: 8px; padding: 8px 10px; border-left: 3px solid #fbbf24; background: rgba(251,191,36,.08); font-size: 13px; }
+
+/* Progress view (learning dashboard) */
+.progress-view { display: grid; gap: 12px; }
+.progress-view .pv-panel { margin: 0; min-width: 0; }
+.progress-view .pv-panel h4 { margin: 0 0 8px; }
+.progress-view .panel-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.progress-view .pv-overview { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
+.progress-view .pv-overview .tile small { display: block; font-size: 11px; }
+.progress-view .scroll-box { max-height: 320px; overflow: auto; max-width: 100%; }
+.mastery-list { display: grid; gap: 4px; }
+.m-row { display: grid; grid-template-columns: minmax(110px, 1.2fr) 2fr 34px 44px minmax(60px, auto); align-items: center; gap: 8px; text-align: left; background: none; border: 0; padding: 3px 4px; color: inherit; cursor: pointer; border-radius: 6px; }
+.m-row:hover { background: rgba(255,255,255,.05); }
+.m-row.low { opacity: .5; }
+.m-row.compact { grid-template-columns: 1fr auto; }
+.m-bar { position: relative; height: 10px; background: rgba(255,255,255,.08); border-radius: 5px; }
+.m-bar i { position: absolute; inset: 0 auto 0 0; border-radius: 5px; }
+.m-bar .whisker { position: absolute; top: 4px; height: 2px; background: rgba(255,255,255,.55); }
+.m-trend { font-size: 12px; }
+.heat td.hm { text-align: center; color: #fff; }
+.pv-chart { width: 100%; height: auto; }
+.pv-chart .axis { stroke: rgba(255,255,255,.25); }
+.pv-chart .tick { font-size: 10px; fill: currentColor; opacity: .6; }
+.pv-chart .s-train { stroke: #0090ff; fill: #0090ff; stroke-width: 2; }
+.pv-chart .s-unseen { stroke: #ffc53d; fill: #ffc53d; stroke-width: 2; stroke-dasharray: 5 4; }
+.pv-chart .bar { fill: #30a46c; }
+.legend { display: flex; gap: 14px; font-size: 12px; }
+.legend .lg-train { color: #0090ff; } .legend .lg-unseen { color: #ffc53d; }
+.drill-down:empty { display: none; }
+@media (max-width: 480px) {
+  .m-row { grid-template-columns: 1fr 1fr 30px; }
+  .m-row .m-trend, .m-row small { display: none; }
+}
+/* the trainer's mode bar and filters wrap on narrow screens */
+.trainer .seg { flex-wrap: wrap; max-width: 100%; }
+.trainer .row.wrap > * { min-width: 0; max-width: 100%; }
+.trainer .panel { min-width: 0; }
