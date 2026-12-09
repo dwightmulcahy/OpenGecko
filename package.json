@@ -14,12 +14,14 @@
     "start": "node server.mjs",
     "typecheck": "tsc",
     "test": "vitest run",
+    "test:coverage": "vitest run --coverage tests/unit/learning",
     "test:smoke": "playwright test",
     "bench": "tsx scripts/bench.ts",
     "test:server": "node --test tests/server/*.test.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",
+    "@vitest/coverage-v8": "^5.1.2",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^7.3.8",
