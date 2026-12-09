@@ -11,12 +11,12 @@
 </head>
 <body>
   <header class="topbar">
-    <h1 id="title"><span class="logo" aria-hidden="true">◆</span>OpenGecko <small>open-source GTO trainer</small></h1>
+    <!-- Version next to the title opens "Build information" (about.mjs), as in the other apps -->
+    <h1 id="title"><span class="logo" aria-hidden="true">◆</span>OpenGecko<button type="button" class="build-info-trigger" id="buildVersion" aria-haspopup="dialog" hidden></button><small>open-source GTO trainer</small></h1>
     <nav class="tabs" id="tabs" aria-label="Sections"></nav>
     <span class="spacer"></span>
-    <!-- Version label: click for "What's new" (public/whats-new.js); build details are under About (about.mjs) -->
-    <button type="button" class="build-version" id="buildVersion" data-whats-new hidden></button>
-    <button type="button" class="about-link" id="aboutLink" hidden>About</button>
+    <!-- Release notes (public/whats-new.js); stays hidden until there are notes to show -->
+    <button type="button" class="whats-new-link" id="whatsNew" data-whats-new hidden>What's new</button>
   </header>
   <main id="main"></main>
   <footer>MIT licensed · solver: Discounted CFR in a Web Worker · everything runs in your browser</footer>
