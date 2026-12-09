@@ -20,6 +20,7 @@ test('trainer is the start page and shows the table', async ({ page }) => {
 });
 
 test('postflop drill solves a random river and deals a hand', async ({ page }) => {
+  test.setTimeout(90_000);
   await page.goto('/');
   await page.getByRole('button', { name: 'Postflop drills' }).click();
   await page.getByRole('button', { name: /Random river/ }).click();
@@ -28,14 +29,25 @@ test('postflop drill solves a random river and deals a hand', async ({ page }) =
   await expect(page.locator('.verdict')).toBeVisible();
   await expect(page.locator('.explain li').first()).toContainText('You hold', { timeout: 30_000 });
   await expect(page.locator('.stats')).toContainText('Rating');
+});
 
-  // Full hand: keep acting until the hand ends
+test('full-hand mode plays a hand to the end', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Postflop drills' }).click();
+  await page.getByRole('button', { name: /Random river/ }).click();
+  await expect(page.locator('.trainer .poker-table .tcard')).toHaveCount(7, { timeout: 60_000 });
   await page.getByLabel('Play full hands').check();
-  for (let i = 0; i < 12 && !(await page.getByText('Hand complete').count()); i++) {
-    await page.locator('.drill .act').last().click();
+  const done = page.getByText('Hand complete');
+  const live = page.locator('.drill .actions .act:enabled');
+  for (let i = 0; i < 12; i++) {
+    // Wait for the next decision or the end of the hand before acting
+    await expect(live.first().or(done)).toBeVisible({ timeout: 30_000 });
+    if (await done.isVisible()) break;
+    await live.last().click();
     await page.locator('.q-result button.primary').click();
   }
-  await expect(page.getByText('Hand complete')).toBeVisible();
+  await expect(done).toBeVisible();
 });
 
 test('ranges tab shows a 13x13 chart', async ({ page }) => {
