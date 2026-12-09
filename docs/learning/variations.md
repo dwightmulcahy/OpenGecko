@@ -1,0 +1,55 @@
+# Scenario variations and contrast pairs (v1)
+
+- **Code:** `src/learning/variation.ts`, which is pure (RNG injected).
+- **Parameters:** `config.variation`.
+- **Tests:** `tests/unit/learning/variation.test.ts`.
+
+When a review item comes due, the trainer serves a **variation** of the missed family instead of the same hand. A variation is used only once its **concept predicate** holds on the chart or solver output.
+
+## Kinds
+
+The shares below are configurable as fractions of review picks.
+
+| Kind | Share | What changes |
+|---|---|---|
+| Exact | 10% | Nothing. Only in Review mistakes mode or on the first review after a critical miss. |
+| Near | 40% | Same family with new cards: the same or a neighboring hand class with the same correct action (preflop), stacks in the same band (push/fold), or a new board with the same texture class (river) |
+| Concept | 35% | A different family that tests the same concept: a related chart spot, another stack band, or a new random river |
+| Contrast | 15% | The correct action changes: a neighboring class or related spot where the chart's top action differs, or a push/fold class with the other action. Served only right after a near or concept variation of the same item. |
+
+## Concept predicates
+
+`holds(concept, input)` returns `{ok, evidence}`. The input is the pre-answer output for the hero's combo: action frequencies, whether hero faces a bet, SPR, combo vs. class frequency, and ICM vs. chip-EV frequency.
+
+| Concept | Holds when |
+|---|---|
+| `post.blockers` | The combo's frequency differs from its class average by ≥ 25 points |
+| `post.overcall` | Hero faces a bet and the solver folds ≥ 60% |
+| `post.overfold` | Hero faces a bet and the solver continues ≥ 60% |
+| `post.value_bet`, `post.underbluff` | Not facing a bet, and aggression ≥ 60% |
+| `post.overbluff` | Not facing a bet, and aggression ≤ 40% |
+| `post.bet_sizing` | At least two sizes, with ≥ 30% aggression |
+| `post.spr` | SPR ≤ 2.5 |
+| `icm.risk_premium` | ICM and chip-EV frequencies differ by ≥ 50 points |
+| `pf.blind_defense` | Hero is in the SB or BB |
+| `pf.open_range` | An open (RFI) spot |
+| `pf.3bet` | A facing-an-open spot |
+| … | Concepts without a predicate hold by default |
+
+**SPR guard:** postflop scenarios with SPR below 0.5 are rejected for every concept.
+
+**Retries:** generation is tried up to 8 times. After that the trainer falls back to the plain family scenario and logs `variation.fallback`. Each variation served is logged as `variation.served` with its evidence and stored on the decision (`scenario.variation`, `scenario.variationOf`).
+
+## By scenario kind
+
+| Kind | Generator | Validation |
+|---|---|---|
+| Preflop | `preflopVariation`: neighboring classes on the 13×13 grid of the same type (pair, suited or offsuit), and related spots (other opens, or the same hero / villain facing an open) | Chart lookup, which is instant |
+| Push/fold | `pushfoldParams` changes stacks in or out of the hero's band; `pushfoldClass` keeps or flips the action | The equilibrium is re-solved. The dealt class must pass the predicate, for example ICM vs. chip-EV disagreement. This also applies to ordinary adaptive picks. |
+| River | `boardForTexture` and `sameTextureBoard` produce a new valid board of the same texture class | A full re-solve (about 1 s), then the node and hand must pass the predicate during the walk. Only trainer-made rivers are replaced, never a tree loaded in the Solver tab. |
+| Turn | Not yet: background solving and an IndexedDB cache are still to do (#22) | — |
+| Flop | Not generated in the browser | — |
+
+## Memorization doesn't pay (test)
+
+The test sets up a learner who knows the exact answer for 200 trained scenarios and guesses everywhere else. On near, concept and contrast variations, that learner scores within 5 points of a random learner, because variations never reproduce a trained key. A skilled learner (one who applies the chart) scores 100%.

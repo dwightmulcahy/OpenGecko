@@ -66,7 +66,7 @@ export interface DecisionRecord {
   sessionId: string;
   mode: TrainingMode;
   source: 'training' | 'assessment';
-  scenario: { kind: ScenarioKind; key: string; familyKey: string; variationOf?: string };
+  scenario: { kind: ScenarioKind; key: string; familyKey: string; variationOf?: string; variation?: 'exact' | 'near' | 'concept' | 'contrast' | 'fallback' };
   spot: SpotFeatures;
   actions: ActionRecord[];
   chosen: number;
@@ -116,6 +116,8 @@ export interface ReviewItem {
   /** Buffered qualities of mixed-strategy reviews, applied together. */
   pending: number[];
   history: { t: number; hand: number; q: number; step: number; ease: number }[];
+  /** Last variation kind served for this item (contrast pairs follow a near/concept variation). */
+  lastVariation?: 'exact' | 'near' | 'concept' | 'contrast';
   /** FSRS-ready fields (unused by the v1 scheduler). */
   stability: number | null;
   difficulty: number | null;

@@ -15,6 +15,7 @@ export interface CaptureInput {
   /** Pieces of the coarser "same idea" key; see familyKey(). */
   family: string[];
   variationOf?: string;
+  variation?: DecisionRecord['scenario']['variation'];
   spot: Partial<SpotFeatures> & Pick<SpotFeatures, 'heroPos' | 'heroCards' | 'handClass'>;
   actions: ActionRecord[];
   chosen: number;
@@ -79,7 +80,7 @@ function buildUntagged(c: CaptureInput): DecisionRecord {
   };
   return {
     id: newId(c.rng, c.t), t: c.t ?? Date.now(), sessionId: c.sessionId, mode: c.mode ?? 'random', source: 'training',
-    scenario: { kind: c.kind, key: c.key, familyKey: familyKey(c.kind, c.family), ...(c.variationOf ? { variationOf: c.variationOf } : {}) },
+    scenario: { kind: c.kind, key: c.key, familyKey: familyKey(c.kind, c.family), ...(c.variationOf ? { variationOf: c.variationOf } : {}), ...(c.variation ? { variation: c.variation } : {}) },
     spot, actions: c.actions, chosen: c.chosen, evLossBb: loss, evLossNorm: norm.loss, ...(norm.approx ? { evApprox: true as const } : {}), legacyGrade: c.legacyGrade ?? 'good',
     concepts: [], ...(c.selection ? { selection: c.selection } : {}), decisionMs: c.decisionMs, priorEncounters: c.priorEncounters, solver: c.solver,
   };
