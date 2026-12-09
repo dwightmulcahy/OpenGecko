@@ -34,6 +34,8 @@ test('postflop drill solves a random river and deals a hand', async ({ page }) =
   await expect(page.locator('.verdict')).toBeVisible();
   await expect(page.locator('.explain li').first()).toContainText('You hold', { timeout: 30_000 });
   await expect(page.locator('.stats')).toContainText('Rating');
+  // data-backed feedback: concept evidence for this decision
+  await expect(page.locator('.learn-feedback h4').first()).toHaveText('Concepts', { timeout: 30_000 });
   // the learning engine stored a full decision record, with range features patched in afterwards
   await expect.poll(async () => page.evaluate(() => {
     const p = JSON.parse(localStorage.getItem('opengecko.learning.v1') || 'null');
