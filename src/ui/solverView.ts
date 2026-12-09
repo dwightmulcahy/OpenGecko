@@ -1,44 +1,18 @@
 import { CLASS_COMBOS, cardToString, classOfCombo, className, comboToString } from '../engine/cards';
 import { parseSizes, type SolverConfig, type Street, type StreetSizes } from '../engine/solver';
 import type { NodeView } from '../engine/worker';
-import { resolveSpot } from '../data/charts';
-import { rangeToString } from '../engine/range';
+import { SPOT_PRESETS, type SpotPreset } from '../data/spots';
 import { cardChip, clear, field, fmt, h, pct, toast } from './dom';
 import { RangeGrid, heat } from './grid';
 import { RangeEditor } from './rangeEditor';
 import { CardsInput, cardPicker } from './cardsUi';
 import { solverClient } from './client';
 import { PLAYER, STREET, actionColor, session } from './session';
-import { getCharts } from './store';
-
-interface Example { name: string; board: string; pot: number; stack: number; oop: string; ip: string; sizes: Record<Street, [string, string, string, string]>; cap: number }
-
-function chartRange(id: string, action: number): string {
-  const spot = getCharts().find((s) => s.id === id);
-  return spot ? rangeToString(resolveSpot(spot).actions[action]) : '';
-}
-
-const EXAMPLES = (): Example[] => [
-  {
-    name: 'River · BTN vs BB single-raised pot', board: 'Ks9d5c3h2s', pot: 5.5, stack: 97.5,
-    oop: chartRange('bb-vs-btn', 1), ip: chartRange('rfi-btn', 0),
-    sizes: { flop: ['33', '3x', '33', '3x'], turn: ['50,100', '3x', '50,100', '3x'], river: ['33,75,150', '3x', '33,75,150', '3x'] }, cap: 2,
-  },
-  {
-    name: 'Turn · BTN vs BB single-raised pot (~1 min)', board: 'Ks9d5c3h', pot: 5.5, stack: 97.5,
-    oop: chartRange('bb-vs-btn', 1), ip: chartRange('rfi-btn', 0),
-    sizes: { flop: ['33', '3x', '33', '3x'], turn: ['33,75', '3x', '33,75', '3x'], river: ['50,100', '3x', '50,100', '3x'] }, cap: 1,
-  },
-  {
-    name: 'Flop · narrow 3-bet pot, light tree (~5 min)', board: 'Qh7s2d', pot: 22, stack: 89,
-    oop: 'QQ+,AKs,AKo,AQs,KQs,JJ:0.5,A5s,76s,65s', ip: 'TT-77,AQs-ATs,KJs,QJs,JTs,T9s,98s,AQo',
-    sizes: { flop: ['33', '', '50', ''], turn: ['75', '', '75', ''], river: ['a', '', '100', ''] }, cap: 0,
-  },
-];
+import { SEATS, type Seat } from './table';
 
 export function solverView(): HTMLElement {
   // ------------------------------------------------------------ config
-  const ex0 = EXAMPLES()[0];
+  const ex0 = SPOT_PRESETS()[0];
   const board = new CardsInput(ex0.board, 3, 5, 'Board, 3–5 cards', undefined, 3);
   const pot = h('input', { type: 'number', min: 0.1, step: 0.5, value: ex0.pot });
   const stack = h('input', { type: 'number', min: 0, step: 0.5, value: ex0.stack });
@@ -50,15 +24,18 @@ export function solverView(): HTMLElement {
     sizeInputs[st] = [0, 1, 2, 3].map(() => h('input', { type: 'text', class: 'size-in' }));
     sizeTable.append(h('tr', null, h('th', null, st[0].toUpperCase() + st.slice(1)), ...sizeInputs[st].map((i) => h('td', null, i))));
   }
+  const seatSel = (v: Seat) => h('select', null, ...SEATS.map((x) => h('option', { value: x, selected: x === v }, x)));
+  const oopSeat = seatSel(ex0.positions[0]), ipSeat = seatSel(ex0.positions[1]);
   const cap = h('input', { type: 'number', min: 0, max: 6, step: 1, value: ex0.cap });
   const allin = h('input', { type: 'number', min: 0, max: 1, step: 0.05, value: 0.15 });
   const iters = h('input', { type: 'number', min: 10, step: 10, value: 300 });
   const target = h('input', { type: 'number', min: 0.05, step: 0.05, value: 0.5 });
   const memLimit = h('input', { type: 'number', min: 100, step: 100, value: 1500 });
-  const exampleSel = h('select', { onchange: () => applyExample(EXAMPLES()[Number(exampleSel.value)]) },
-    ...EXAMPLES().map((e, i) => h('option', { value: String(i) }, e.name)));
+  const exampleSel = h('select', { onchange: () => applyExample(SPOT_PRESETS()[Number(exampleSel.value)]) },
+    ...SPOT_PRESETS().map((e, i) => h('option', { value: String(i) }, e.name)));
 
-  function applyExample(e: Example) {
+  function applyExample(e: SpotPreset) {
+    oopSeat.value = e.positions[0]; ipSeat.value = e.positions[1];
     board.set(e.board); pot.value = String(e.pot); stack.value = String(e.stack);
     oop.setText(e.oop); ip.setText(e.ip); cap.value = String(e.cap);
     for (const st of ['flop', 'turn', 'river'] as Street[]) sizeInputs[st].forEach((inp, i) => { inp.value = e.sizes[st][i]; });
@@ -88,7 +65,7 @@ export function solverView(): HTMLElement {
     let cfg: SolverConfig;
     try { cfg = readConfig(); } catch (e) { toast((e as Error).message, 'error'); return; }
     solveBtn.disabled = true; stopBtn.disabled = false;
-    session.set(false, null);
+    session.set(false, null, NaN, undefined, 'solver');
     status.textContent = 'Building tree…';
     try {
       const built = await solverClient.request({ type: 'build', config: cfg, maxBytes: Number(memLimit.value) * 1e6 });
@@ -101,7 +78,7 @@ export function solverView(): HTMLElement {
       });
       (progressBar.firstChild as HTMLElement).style.width = '100%';
       status.textContent = `Done: ${res.iteration} iterations, exploitability ${res.exploitabilityPct.toFixed(2)}% of pot (${(res.ms / 1000).toFixed(1)}s).`;
-      session.set(true, cfg, res.exploitabilityPct);
+      session.set(true, cfg, res.exploitabilityPct, [oopSeat.value as Seat, ipSeat.value as Seat], 'solver');
       path = []; crumbs = [];
       await showNode();
       browser.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -228,9 +205,17 @@ export function solverView(): HTMLElement {
           h('td', null, fmt(v.ev[p][h2], 2))))) : h('p', { class: 'muted' }, 'Not in range here.'));
   }
 
+  session.listeners.add(() => {
+    if (session.source === 'solver') return;
+    if (session.solved) {
+      status.textContent = `Showing a spot loaded by the Trainer (exploitability ${session.exploitabilityPct.toFixed(2)}% of pot).`;
+      path = []; crumbs = []; showNode();
+    } else clear(browser, h('p', { class: 'muted' }, 'Solving…'));
+  });
+
   return h('section', { class: 'view solver' },
     h('div', { class: 'panel config' },
-      h('div', { class: 'row wrap' }, field('Example', exampleSel), field('Board', board.el), field('Pot', pot), field('Eff. stack', stack)),
+      h('div', { class: 'row wrap' }, field('Example', exampleSel), field('Board', board.el), field('Pot', pot), field('Eff. stack', stack), field('OOP seat', oopSeat), field('IP seat', ipSeat)),
       h('div', { class: 'ranges2' }, oop.el, ip.el),
       h('details', { class: 'tree-opts', open: true }, h('summary', null, 'Bet sizes & solver settings'),
         h('p', { class: 'note' }, 'Sizes: % of pot (e.g. "33,75"), "a" for all-in. Raises: "3x" of the bet, or % of pot after calling. Empty = no option.'),

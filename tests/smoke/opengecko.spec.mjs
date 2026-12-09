@@ -12,8 +12,24 @@ test.afterEach(() => {
   expect(errors).toEqual([]);
 });
 
-test('ranges tab shows a 13x13 chart', async ({ page }) => {
+test('trainer is the start page and shows the table', async ({ page }) => {
   await page.goto('/');
+  await expect(page.locator('body')).toHaveAttribute('data-ready', 'true');
+  await expect(page.locator('.trainer .poker-table')).toBeVisible();
+  await expect(page.locator('.poker-table .s-hero')).toHaveCount(1);
+});
+
+test('postflop drill solves a random river and deals a hand', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Postflop drills' }).click();
+  await page.getByRole('button', { name: /Random river/ }).click();
+  await expect(page.locator('.trainer .poker-table .tcard')).toHaveCount(7, { timeout: 60_000 });
+  await page.locator('.drill .act').first().click();
+  await expect(page.locator('.verdict')).toBeVisible();
+});
+
+test('ranges tab shows a 13x13 chart', async ({ page }) => {
+  await page.goto('/#ranges');
   await expect(page.locator('body')).toHaveAttribute('data-ready', 'true');
   await expect(page.locator('.preflop .grid13 .cell')).toHaveCount(169);
   await page.getByRole('button', { name: 'BTN open', exact: true }).click();

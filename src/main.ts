@@ -7,11 +7,12 @@ import { solverView } from './ui/solverView';
 import { equityView } from './ui/equityView';
 import { trainerView } from './ui/trainer';
 
+// The trainer is the main view; the rest are study tools.
 const tabs = [
-  { id: 'ranges', label: 'Ranges', make: preflopView },
-  { id: 'solver', label: 'Solver', make: solverView },
-  { id: 'equity', label: 'Equity', make: equityView },
-  { id: 'trainer', label: 'Trainer', make: trainerView },
+  { id: 'trainer', label: 'Trainer', make: trainerView, primary: true },
+  { id: 'ranges', label: 'Ranges', make: preflopView, primary: false },
+  { id: 'solver', label: 'Solver', make: solverView, primary: false },
+  { id: 'equity', label: 'Equity', make: equityView, primary: false },
 ];
 
 const nav = document.getElementById('tabs')!;
@@ -26,12 +27,13 @@ function show(id: string) {
 }
 
 for (const t of tabs) {
-  const b = h('button', { type: 'button', onclick: () => show(t.id) }, t.label);
+  if (!t.primary && !nav.querySelector('.tabs-sep')) nav.append(h('span', { class: 'tabs-sep' }, 'Study tools'));
+  const b = h('button', { type: 'button', class: t.primary ? 'primary-tab' : 'study-tab', onclick: () => show(t.id) }, t.label);
   b.dataset.id = t.id;
   nav.append(b);
 }
 
 initVersionLabel();
 const initial = location.hash.slice(1);
-show(tabs.some((t) => t.id === initial) ? initial : 'ranges');
+show(tabs.some((t) => t.id === initial) ? initial : 'trainer');
 document.body.dataset.ready = 'true';

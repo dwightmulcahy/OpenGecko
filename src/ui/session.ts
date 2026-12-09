@@ -1,13 +1,18 @@
 import type { SolverConfig } from '../engine/solver';
+import type { Seat } from './table';
 
 /** Shared state about the tree currently loaded in the solver worker. */
 export const session = {
   solved: false,
   config: null as SolverConfig | null,
   exploitabilityPct: NaN,
+  positions: ['BB', 'BTN'] as [Seat, Seat], // [OOP, IP] seats, for the trainer's table
+  /** Who loaded the tree: listeners use it to avoid reacting to their own solves. */
+  source: '' as string,
   listeners: new Set<() => void>(),
-  set(solved: boolean, config: SolverConfig | null, expl = NaN) {
-    this.solved = solved; this.config = config; this.exploitabilityPct = expl;
+  set(solved: boolean, config: SolverConfig | null, expl = NaN, positions?: [Seat, Seat], source = '') {
+    this.solved = solved; this.config = config; this.exploitabilityPct = expl; this.source = source;
+    if (positions) this.positions = positions;
     this.listeners.forEach((f) => f());
   },
 };
