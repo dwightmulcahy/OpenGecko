@@ -12,6 +12,8 @@ import { PLAYER, STREET, actionColor, session } from './session';
 import { addStat, clearStats, getCharts, getStats, type DrillRecord, type Grade } from './store';
 import { preflopTable, renderTable, SEATS, type Seat, type TableState } from './table';
 import { ReviewQueue, explainPostflop, explainPreflop, getRating, rate, resetRating } from './coach';
+import { newHandId, saveHand, type HandRecord, type ReplayStep } from './history';
+import { historyView } from './replayView';
 
 const GRADE_TEXT: Record<Grade, string> = { perfect: 'Perfect', good: 'Good', inaccuracy: 'Inaccuracy', mistake: 'Mistake' };
 const STREETS = ['Preflop', 'Flop', 'Turn', 'River'] as const;
@@ -40,14 +42,17 @@ interface ResultArgs {
   grade: Grade; options: Option[]; chosen: number; note: string;
   explain: Promise<string[]>; extra?: HTMLElement | null; review: boolean;
   next: { label: string; run: () => void };
+  street: string; position: string;
 }
 interface HandState {
   path: number[]; hero: number; hi: number; vi: number; heroCards: number[]; villCards: number[];
   line: string[]; decisions: { grade: Grade; loss: number }[]; lastActor: number;
+  record: HandRecord;
 }
 
 export function trainerView(): HTMLElement {
-  let mode: 'preflop' | 'postflop' = 'preflop';
+  let mode: 'preflop' | 'postflop' | 'history' = 'preflop';
+  let pendingQ: { title: string; scenario: string; table: TableState } | null = null;
   let fullHand = false;
   let hand: HandState | null = null;
   let lastDelta = 0;
@@ -64,12 +69,18 @@ export function trainerView(): HTMLElement {
   const treeKey = () => (session.config ? `${cardsToString(session.config.board)}|${session.config.startingPot}|${session.config.effectiveStack}` : '');
 
   function renderMode() {
-    clear(modeSeg, ...(['preflop', 'postflop'] as const).map((m) => h('button', { class: mode === m ? 'on' : '', onclick: () => { mode = m; renderMode(); next(); } }, m === 'preflop' ? 'Preflop drills' : 'Postflop drills')));
+    const labels = { preflop: 'Preflop drills', postflop: 'Postflop drills', history: 'History' } as const;
+    clear(modeSeg, ...(['preflop', 'postflop', 'history'] as const).map((m) => h('button', { class: mode === m ? 'on' : '', onclick: () => { mode = m; renderMode(); next(); } }, labels[m])));
     spotFilter.style.display = mode === 'preflop' ? '' : 'none';
     newSpotBtn.style.display = fullToggle.style.display = mode === 'postflop' ? '' : 'none';
     clear(spotFilter, h('option', { value: '' }, 'All spots'), ...getCharts().map((s, i) => h('option', { value: String(i) }, s.name)));
   }
-  const next = () => (mode === 'preflop' ? nextPreflop() : nextPostflop());
+  const next = () => (mode === 'preflop' ? nextPreflop() : mode === 'postflop' ? nextPostflop() : showHistory());
+  function showHistory() {
+    hand = null;
+    keyHandler = null;
+    clear(stage, historyView((f) => { keyHandler = f; }));
+  }
 
   // ------------------------------------------------------------ preflop
   function nextPreflop() {
@@ -116,7 +127,7 @@ export function trainerView(): HTMLElement {
         }
         return explainPreflop(className(r, c), spot.hero, spot.villain, options, share, eq);
       })();
-      showResult({ grade, options, chosen: i, note: `${className(r, c)} in ${spot.name}`, explain, review: !!due,
+      showResult({ grade, options, chosen: i, note: `${className(r, c)} in ${spot.name}`, explain, review: !!due, street: 'Preflop', position: spot.hero,
         extra: h('div', null, h('h4', null, 'Whole range'), h('div', { class: 'grid-wrap small' }, g.el)),
         next: { label: 'Next hand', run: next } });
     };
@@ -206,7 +217,7 @@ export function trainerView(): HTMLElement {
         return explainPostflop({ heroCards, board: v.board, villain: seatOf(1 - hero), options, chosen: i, equity, facing, pot: v.pot,
           rangeFreqs: tot ? v.actions.map((a, ai) => ({ label: a.label, freq: freqs[ai] / tot })) : undefined });
       })();
-      showResult({ grade, options, chosen: i, review, explain,
+      showResult({ grade, options, chosen: i, review, explain, street, position: seatOf(hero),
         note: `EV loss: ${fmt(loss, 2)} bb (${fmt(lossPct, 2)}% of pot)`,
         extra: rangeGrid(v, hero, k),
         next: full ? { label: 'Continue hand', run: () => full.onDone(i) } : { label: 'Next hand', run: next } });
@@ -227,7 +238,8 @@ export function trainerView(): HTMLElement {
     const vw = Float32Array.from(root.reach[vill], (w, j) => (comboCards(root.hands[vill][j]).some((c) => heroCards.includes(c)) ? 0 : w));
     const vi = weightedPick(vw);
     if (vi < 0) { clear(stage, h('p', { class: 'err' }, 'Could not deal a hand from this spot.')); return; }
-    hand = { path: [], hero, hi, vi, heroCards, villCards: comboCards(root.hands[vill][vi]), line: [], decisions: [], lastActor: -1 };
+    hand = { path: [], hero, hi, vi, heroCards, villCards: comboCards(root.hands[vill][vi]), line: [], decisions: [], lastActor: -1,
+      record: { id: newHandId(), t: Date.now(), kind: 'full', title: `Full hand · ${seatOf(hero)} vs ${seatOf(vill)} · ${cardsToString(heroCards)}`, steps: [] } };
     advance();
   }
 
@@ -272,6 +284,8 @@ export function trainerView(): HTMLElement {
     }
     const table = postflopTable(v, st.hero, st.heroCards, st.line, { villainCards: reveal ? st.villCards : undefined, banner, toAct: undefined });
     const tw = h('div', { class: 'table-wrap' }); tw.append(renderTable(table));
+    st.record.end = { table, banner, line: st.line.join(' → ') };
+    saveHand(st.record);
     const loss = st.decisions.reduce((a, d) => a + d.loss, 0);
     const count = (g: Grade) => st.decisions.filter((d) => d.grade === g).length;
     clear(stage, h('div', { class: 'q-title' }, 'Hand complete'), h('div', { class: 'q-scenario' }, st.line.join(' → ')), tw,
@@ -373,6 +387,7 @@ export function trainerView(): HTMLElement {
       h('span', null, o.label), h('kbd', null, String(i + 1)))));
     const tableWrap = h('div', { class: 'table-wrap' });
     tableWrap.append(renderTable(table));
+    pendingQ = { title, scenario, table };
     clear(stage, review ? h('div', { class: 'review-badge' }, 'Review: you missed this spot earlier') : null,
       h('div', { class: 'q-title' }, title), h('div', { class: 'q-scenario' }, scenario),
       tableWrap, buttons, h('div', { class: 'q-result' }));
@@ -384,7 +399,18 @@ export function trainerView(): HTMLElement {
     stage.querySelectorAll<HTMLButtonElement>('.actions .act').forEach((b, i) => { b.disabled = true; if (i === a.chosen) b.classList.add('chosen'); });
     const hasEV = a.options.some((o) => Number.isFinite(o.ev));
     const why = h('ul', { class: 'explain' }, h('li', { class: 'muted' }, 'Working out why…'));
-    a.explain.then((lines) => clear(why, ...lines.map((l) => h('li', null, l))), () => clear(why));
+    // Save the decision for replay; single drills are one-step hands, full hands collect steps.
+    const step: ReplayStep | null = pendingQ && {
+      ...pendingQ, street: a.street, position: a.position, chosen: a.chosen, grade: a.grade, note: a.note, explain: [],
+      options: a.options.map((o) => ({ label: o.label, color: o.color, freq: o.freq, ev: o.ev })),
+    };
+    const rec: HandRecord | null = !step ? null : hand ? hand.record
+      : { id: newHandId(), t: Date.now(), kind: a.street === 'Preflop' ? 'preflop' : 'postflop', title: step.title, steps: [] };
+    if (step && rec) { rec.steps.push(step); if (!hand) saveHand(rec); }
+    a.explain.then((lines) => {
+      clear(why, ...lines.map((l) => h('li', null, l)));
+      if (step && rec) { step.explain = lines; if (!hand || rec.end) saveHand(rec); }
+    }, () => clear(why));
     clear(res,
       h('div', { class: 'verdict-row' }, h('div', { class: `verdict v-${a.grade}` }, GRADE_TEXT[a.grade]),
         h('span', { class: `rating-delta ${lastDelta >= 0 ? 'up' : 'down'}` }, `${lastDelta >= 0 ? '+' : ''}${lastDelta} rating`)),
