@@ -22,6 +22,8 @@ export interface TableState {
   toAct?: Seat;
   /** Short result banner in the middle of the felt, e.g. "BTN wins 12.5 bb". */
   banner?: string;
+  /** Seat whose action just happened: its fold/bet is animated. */
+  justActed?: Seat;
 }
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -45,10 +47,13 @@ function card(c: number, x: number, y: number, w: number) {
     el('text', { x: x + w / 2, y: y + h * 0.86, 'text-anchor': 'middle', 'font-size': w * 0.42, fill: '#fff' }, SUIT_SYMBOLS[suitOf(c)]));
 }
 
-function chips(x: number, y: number, amount: number) {
-  return el('g', { class: 'tchips' },
+function chips(x: number, y: number, amount: number, from?: { x: number; y: number }) {
+  const g = el('g', { class: from ? 'tchips chip-in' : 'tchips' },
     el('circle', { cx: x - 16, cy: y, r: 9, fill: '#e5484d', stroke: '#fff', 'stroke-width': 2, 'stroke-dasharray': '4 3' }),
     el('text', { x: x - 2, y: y + 5, 'font-size': 14, 'font-weight': 700, fill: '#f5f7f6' }, fmtBB(amount)));
+  // Slide in from the seat (CSSOM custom properties are allowed under the CSP).
+  if (from) { g.style.setProperty('--dx', `${from.x - x}px`); g.style.setProperty('--dy', `${from.y - y}px`); }
+  return g;
 }
 
 /** SVG poker table, rotated so the hero sits at the bottom. */
@@ -81,33 +86,10 @@ export function renderTable(t: TableState): SVGSVGElement {
   }
   svg.append(el('text', { x: CX, y: by - 14, 'text-anchor': 'middle', 'font-size': 16, 'font-weight': 700, fill: '#e9f5ee' }, `Pot ${fmtBB(t.pot + Object.values(t.seats).reduce((a, x) => a + (x?.bet ?? 0), 0))} bb`));
 
-  for (const seat of SEATS) {
-    const s = t.seats[seat] ?? { status: 'waiting', stack: 100 };
-    const p = pos(seat);
-    const g = el('g', { class: `tseat s-${s.status}${t.toAct === seat ? ' to-act' : ''}` });
-    const w = 120, h = 52;
-    g.append(el('rect', { x: p.x - w / 2, y: p.y - h / 2, width: w, height: h, rx: 14, class: 'tseat-box' }));
-    g.append(el('text', { x: p.x, y: p.y - 4, 'text-anchor': 'middle', class: 'tseat-pos' }, seat + (s.status === 'hero' ? ' (you)' : '')));
-    g.append(el('text', { x: p.x, y: p.y + 16, 'text-anchor': 'middle', class: 'tseat-stack' }, s.status === 'folded' ? 'Folded' : `${fmtBB(s.stack)} bb`));
-    if (s.action && s.status !== 'folded') {
-      g.append(el('text', { x: p.x, y: p.y + h / 2 + 18, 'text-anchor': 'middle', class: 'tseat-action' }, s.action));
-    }
-    svg.append(g);
-    if (s.bet && s.bet > 0) {
-      // Hero's chips sit beside the hole cards rather than under them.
-      const b = s.status === 'hero' ? { x: pos(seat).x + 120, y: pos(seat).y - 58 } : pos(seat, s.status === 'villain' ? 0.45 : 0.6);
-      svg.append(chips(b.x, b.y, s.bet));
-    }
-    if (seat === 'BTN') {
-      const sp = pos(seat), d = { x: sp.x, y: sp.y - 16 }, off = sp.x > CX + 20 ? -76 : 76; // beside the seat box, toward the middle
-      svg.append(el('g', { class: 'tdealer' }, el('circle', { cx: d.x + off, cy: d.y, r: 12, fill: '#f5f5f0', stroke: '#0005' }),
-        el('text', { x: d.x + off, y: d.y + 5, 'text-anchor': 'middle', 'font-size': 13, 'font-weight': 800, fill: '#111' }, 'D')));
-    }
-  }
-
   // Villain cards (backs unless revealed), toward the middle from each live villain seat
   for (const seat of SEATS) {
-    if (t.seats[seat]?.status !== 'villain') continue;
+    const st = t.seats[seat]?.status;
+    if (st !== 'villain' && st !== 'waiting') continue;
     const vp = pos(seat, 0.66), vw = 30;
     for (let i = 0; i < 2; i++) {
       const x = vp.x - vw - 2 + i * (vw + 4), y = vp.y - vw * 0.68;
@@ -117,6 +99,33 @@ export function renderTable(t: TableState): SVGSVGElement {
         : card(c, x, y, vw));
     }
   }
+  for (const seat of SEATS) {
+    const s = t.seats[seat] ?? { status: 'waiting', stack: 100 };
+    const p = pos(seat);
+    const g = el('g', { class: `tseat s-${s.status}${t.toAct === seat ? ' to-act' : ''}${t.justActed === seat ? ' just-acted' : ''}` });
+    const w = 120, h = 52;
+    g.append(el('rect', { x: p.x - w / 2, y: p.y - h / 2, width: w, height: h, rx: 14, class: 'tseat-box' }));
+    g.append(el('text', { x: p.x, y: p.y - 4, 'text-anchor': 'middle', class: 'tseat-pos' }, seat + (s.status === 'hero' ? ' (you)' : '')));
+    g.append(el('text', { x: p.x, y: p.y + 16, 'text-anchor': 'middle', class: 'tseat-stack' }, s.status === 'folded' ? 'Folded' : `${fmtBB(s.stack)} bb`));
+    if (s.action && s.status !== 'folded') {
+      g.append(el('text', { x: p.x, y: p.y + h / 2 + 18, 'text-anchor': 'middle', class: 'tseat-action' }, s.action));
+    }
+    if (s.status === 'hero' && t.toAct === seat) {
+      g.append(el('text', { x: p.x, y: p.y + h / 2 + 20, 'text-anchor': 'middle', class: 'your-action' }, '▲ YOUR ACTION'));
+    }
+    svg.append(g);
+    if (s.bet && s.bet > 0) {
+      // Hero's chips sit beside the hole cards rather than under them.
+      const b = s.status === 'hero' ? { x: pos(seat).x + 120, y: pos(seat).y - 58 } : pos(seat, s.status === 'villain' || s.status === 'waiting' ? 0.45 : 0.6);
+      svg.append(chips(b.x, b.y, s.bet, t.justActed === seat ? pos(seat) : undefined));
+    }
+    if (seat === 'BTN') {
+      const sp = pos(seat), d = { x: sp.x, y: sp.y - 16 }, off = sp.x > CX + 20 ? -76 : 76; // beside the seat box, toward the middle
+      svg.append(el('g', { class: 'tdealer' }, el('circle', { cx: d.x + off, cy: d.y, r: 12, fill: '#f5f5f0', stroke: '#0005' }),
+        el('text', { x: d.x + off, y: d.y + 5, 'text-anchor': 'middle', 'font-size': 13, 'font-weight': 800, fill: '#111' }, 'D')));
+    }
+  }
+
   if (t.banner) {
     svg.append(el('rect', { x: CX - 150, y: CY - 112, width: 300, height: 34, rx: 17, fill: '#000c' }),
       el('text', { x: CX, y: CY - 89, 'text-anchor': 'middle', 'font-size': 16, 'font-weight': 700, fill: '#9be15d' }, t.banner));
@@ -127,6 +136,27 @@ export function renderTable(t: TableState): SVGSVGElement {
   const cw = 54;
   t.heroCards.forEach((c, i) => svg.append(card(c, hp.x - cw - 4 + i * (cw + 8), hp.y - 26 - cw * 1.36 - 10, cw)));
   return svg;
+}
+
+/**
+ * Animation frames for a preflop spot, starting from a full table with blinds posted:
+ * each seat before the hero folds (or opens, for the villain) in turn.
+ */
+export function preflopFrames(hero: Seat, heroCards: number[], villain?: Seat, openSize = 2.5): TableState[] {
+  const blind = (s: Seat) => (s === 'SB' ? 0.5 : s === 'BB' ? 1 : 0);
+  const seats: TableState['seats'] = {};
+  for (const s of SEATS) seats[s] = { status: s === hero ? 'hero' : s === villain ? 'villain' : 'waiting', stack: 100 - blind(s), bet: blind(s) || undefined };
+  const frames: TableState[] = [];
+  const snap = (toAct: Seat, justActed?: Seat) => frames.push({ hero, seats: structuredClone(seats), pot: 0, board: [], heroCards, toAct, justActed });
+  snap('UTG');
+  const heroI = SEATS.indexOf(hero);
+  for (let i = 0; i < heroI; i++) {
+    const s = SEATS[i];
+    if (s === villain) seats[s] = { status: 'villain', stack: 100 - openSize, bet: openSize, action: `Raise ${openSize}` };
+    else seats[s] = { ...seats[s]!, status: 'folded' };
+    snap(SEATS[i + 1], s);
+  }
+  return frames;
 }
 
 /** Table for a preflop chart spot: folded to hero (RFI) or hero facing one open. */
