@@ -29,7 +29,10 @@ export function rangePresets(): { name: string; range: Float32Array }[] {
 }
 
 // ---------------------------------------------------------------- stats
-export interface DrillRecord { t: number; mode: 'preflop' | 'postflop'; category: string; grade: Grade; evLoss: number }
+export interface DrillRecord {
+  t: number; mode: 'preflop' | 'postflop'; category: string; grade: Grade; evLoss: number;
+  street?: 'Preflop' | 'Flop' | 'Turn' | 'River'; position?: string; potType?: string; review?: boolean;
+}
 export type Grade = 'perfect' | 'good' | 'inaccuracy' | 'mistake';
 
 let stats: DrillRecord[] = load(KEY_STATS, []);

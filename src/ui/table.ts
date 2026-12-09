@@ -17,7 +17,11 @@ export interface TableState {
   pot: number;            // bb in the middle (excluding bets in front)
   board: number[];
   heroCards: number[];
+  /** Villain's cards: shown face up at showdown; omitted = card backs for live opponents. */
+  villainCards?: number[];
   toAct?: Seat;
+  /** Short result banner in the middle of the felt, e.g. "BTN wins 12.5 bb". */
+  banner?: string;
 }
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -91,7 +95,7 @@ export function renderTable(t: TableState): SVGSVGElement {
     svg.append(g);
     if (s.bet && s.bet > 0) {
       // Hero's chips sit beside the hole cards rather than under them.
-      const b = s.status === 'hero' ? { x: pos(seat).x + 120, y: pos(seat).y - 58 } : pos(seat, 0.6);
+      const b = s.status === 'hero' ? { x: pos(seat).x + 120, y: pos(seat).y - 58 } : pos(seat, s.status === 'villain' ? 0.45 : 0.6);
       svg.append(chips(b.x, b.y, s.bet));
     }
     if (seat === 'BTN') {
@@ -99,6 +103,23 @@ export function renderTable(t: TableState): SVGSVGElement {
       svg.append(el('g', { class: 'tdealer' }, el('circle', { cx: d.x + off, cy: d.y, r: 12, fill: '#f5f5f0', stroke: '#0005' }),
         el('text', { x: d.x + off, y: d.y + 5, 'text-anchor': 'middle', 'font-size': 13, 'font-weight': 800, fill: '#111' }, 'D')));
     }
+  }
+
+  // Villain cards (backs unless revealed), toward the middle from each live villain seat
+  for (const seat of SEATS) {
+    if (t.seats[seat]?.status !== 'villain') continue;
+    const vp = pos(seat, 0.66), vw = 30;
+    for (let i = 0; i < 2; i++) {
+      const x = vp.x - vw - 2 + i * (vw + 4), y = vp.y - vw * 0.68;
+      const c = t.villainCards?.[i];
+      svg.append(c === undefined
+        ? el('rect', { x, y, width: vw, height: vw * 1.36, rx: 4, fill: '#7f1d1d', stroke: '#fca5a5', 'stroke-width': 1.5 })
+        : card(c, x, y, vw));
+    }
+  }
+  if (t.banner) {
+    svg.append(el('rect', { x: CX - 150, y: CY - 112, width: 300, height: 34, rx: 17, fill: '#000c' }),
+      el('text', { x: CX, y: CY - 89, 'text-anchor': 'middle', 'font-size': 16, 'font-weight': 700, fill: '#9be15d' }, t.banner));
   }
 
   // Hero hole cards just above the hero seat

@@ -1,16 +1,20 @@
-import { CLASS_COMBOS, COMBO_C1, COMBO_C2, NUM_COMBOS, classOfCombo, className } from '../engine/cards';
+import { CLASS_COMBOS, COMBO_C1, COMBO_C2, NUM_COMBOS, cardToString, cardsToString, classOfCombo, className } from '../engine/cards';
+import { evaluate } from '../engine/evaluator';
+import { emptyRange } from '../engine/range';
 import type { NodeView } from '../engine/worker';
+import type { EquityResult } from '../engine/equity';
 import { ACTION_COLORS, resolveSpot, type ChartSpot } from '../data/charts';
-import { clear, fmt, h, pct, toast } from './dom';
-import { RangeGrid } from './grid';
-import { solverClient } from './client';
-import { PLAYER, STREET, actionColor, session } from './session';
-import { addStat, clearStats, getCharts, getStats, type Grade } from './store';
-import { preflopTable, renderTable, SEATS, type Seat, type TableState } from './table';
 import { SPOT_PRESETS, presetConfig } from '../data/spots';
-import { cardsToString } from '../engine/cards';
+import { clear, fmt, h, pct, toast } from './dom';
+import { RangeGrid, heat } from './grid';
+import { equityClient, solverClient } from './client';
+import { PLAYER, STREET, actionColor, session } from './session';
+import { addStat, clearStats, getCharts, getStats, type DrillRecord, type Grade } from './store';
+import { preflopTable, renderTable, SEATS, type Seat, type TableState } from './table';
+import { ReviewQueue, explainPostflop, explainPreflop, getRating, rate, resetRating } from './coach';
 
 const GRADE_TEXT: Record<Grade, string> = { perfect: 'Perfect', good: 'Good', inaccuracy: 'Inaccuracy', mistake: 'Mistake' };
+const STREETS = ['Preflop', 'Flop', 'Turn', 'River'] as const;
 
 function gradeOf(freq: number, maxFreq: number, evLossPct: number | null): Grade {
   if (freq >= 0.5 || freq >= maxFreq - 1e-6) return 'perfect';
@@ -18,6 +22,7 @@ function gradeOf(freq: number, maxFreq: number, evLossPct: number | null): Grade
   if (evLossPct <= 1 || freq >= 0.15) return 'good';
   return evLossPct <= 5 ? 'inaccuracy' : 'mistake';
 }
+const isMiss = (g: Grade) => g === 'inaccuracy' || g === 'mistake';
 
 const weightedPick = (weights: ArrayLike<number>) => {
   let tot = 0;
@@ -27,37 +32,70 @@ const weightedPick = (weights: ArrayLike<number>) => {
   return -1;
 };
 
+const comboCards = (k: number) => [COMBO_C1[k], COMBO_C2[k]];
+const streetOf = (board: number[]) => STREET(board.length) as DrillRecord['street'];
+
+interface Option { label: string; kind: string; color: string; freq: number; ev: number }
+interface ResultArgs {
+  grade: Grade; options: Option[]; chosen: number; note: string;
+  explain: Promise<string[]>; extra?: HTMLElement | null; review: boolean;
+  next: { label: string; run: () => void };
+}
+interface HandState {
+  path: number[]; hero: number; hi: number; vi: number; heroCards: number[]; villCards: number[];
+  line: string[]; decisions: { grade: Grade; loss: number }[]; lastActor: number;
+}
+
 export function trainerView(): HTMLElement {
   let mode: 'preflop' | 'postflop' = 'preflop';
+  let fullHand = false;
+  let hand: HandState | null = null;
+  let lastDelta = 0;
   const stage = h('div', { class: 'drill' });
   const statsEl = h('div', { class: 'panel stats' });
   const modeSeg = h('div', { class: 'seg' });
   const spotFilter = h('select', { onchange: () => nextPreflop() });
   const newSpotBtn = h('button', { class: 'ghost sm', onclick: () => loadSpot('river') }, 'New random river');
+  const fullToggle = h('label', { class: 'toggle' }, h('input', { type: 'checkbox', onchange: (e: Event) => { fullHand = (e.target as HTMLInputElement).checked; nextPostflop(); } }), ' Play full hands');
   let keyHandler: ((e: KeyboardEvent) => void) | null = null;
+
+  const preQ = new ReviewQueue<{ spotId: string; combo: number }>('opengecko.review.preflop.v1');
+  const postQ = new ReviewQueue<{ tree: string; path: number[]; hero: number; hi: number }>();
+  const treeKey = () => (session.config ? `${cardsToString(session.config.board)}|${session.config.startingPot}|${session.config.effectiveStack}` : '');
 
   function renderMode() {
     clear(modeSeg, ...(['preflop', 'postflop'] as const).map((m) => h('button', { class: mode === m ? 'on' : '', onclick: () => { mode = m; renderMode(); next(); } }, m === 'preflop' ? 'Preflop drills' : 'Postflop drills')));
     spotFilter.style.display = mode === 'preflop' ? '' : 'none';
-    newSpotBtn.style.display = mode === 'postflop' ? '' : 'none';
+    newSpotBtn.style.display = fullToggle.style.display = mode === 'postflop' ? '' : 'none';
     clear(spotFilter, h('option', { value: '' }, 'All spots'), ...getCharts().map((s, i) => h('option', { value: String(i) }, s.name)));
   }
   const next = () => (mode === 'preflop' ? nextPreflop() : nextPostflop());
 
   // ------------------------------------------------------------ preflop
   function nextPreflop() {
+    preQ.tick();
     const charts = getCharts();
-    const spot: ChartSpot = spotFilter.value ? charts[Number(spotFilter.value)] : charts[Math.floor(Math.random() * charts.length)];
+    const filtered = spotFilter.value ? charts[Number(spotFilter.value)] : null;
+    const due = preQ.take((x) => charts.some((s) => s.id === x.spotId) && (!filtered || filtered.id === x.spotId));
+    let spot: ChartSpot, combo: number;
+    if (due) { spot = charts.find((s) => s.id === due.spotId)!; combo = due.combo; }
+    else {
+      spot = filtered ?? charts[Math.floor(Math.random() * charts.length)];
+      const res0 = resolveSpot(spot);
+      const playable = new Float32Array(NUM_COMBOS).map((_, k) => (res0.fold[k] < 0.999 ? 1 : 0));
+      combo = Math.random() < 0.75 ? weightedPick(playable) : Math.floor(Math.random() * NUM_COMBOS);
+    }
     const res = resolveSpot(spot);
-    const playable = new Float32Array(NUM_COMBOS).map((_, k) => (res.fold[k] < 0.999 ? 1 : 0));
-    const combo = Math.random() < 0.75 ? weightedPick(playable) : Math.floor(Math.random() * NUM_COMBOS);
-    const options = [...spot.actions.map((a, i) => ({ label: a.label, color: a.color, freq: res.actions[i][combo] })), { label: 'Fold', color: ACTION_COLORS.fold, freq: res.fold[combo] }];
+    const options: Option[] = [...spot.actions.map((a, i) => ({ label: a.label, kind: i === 0 ? 'raise' : 'call', color: a.color, freq: res.actions[i][combo], ev: NaN })),
+      { label: 'Fold', kind: 'fold', color: ACTION_COLORS.fold, freq: res.fold[combo], ev: NaN }];
     const scenario = spot.villain ? `${spot.villain} opens. Action is on you in the ${spot.hero}.` : `Folded to you in the ${spot.hero}.`;
+    const heroCards = comboCards(combo);
+    const [r, c] = classOfCombo(combo);
+
     const answer = (i: number) => {
-      const maxF = Math.max(...options.map((o) => o.freq));
-      const grade = gradeOf(options[i].freq, maxF, null);
-      addStat({ t: Date.now(), mode: 'preflop', category: spot.name, grade, evLoss: NaN });
-      const [r, c] = classOfCombo(combo);
+      const grade = gradeOf(options[i].freq, Math.max(...options.map((o) => o.freq)), null);
+      record({ t: Date.now(), mode: 'preflop', category: spot.name, grade, evLoss: NaN, street: 'Preflop', position: spot.hero, potType: spot.group, review: !!due });
+      if (isMiss(grade)) preQ.add({ spotId: spot.id, combo });
       const g = new RangeGrid();
       g.render((rr, cc) => {
         const ks = CLASS_COMBOS[rr * 13 + cc];
@@ -65,15 +103,30 @@ export function trainerView(): HTMLElement {
         return { bars: [...spot.actions.map((a, ai) => ({ color: a.color, frac: avg(res.actions[ai]) })), { color: ACTION_COLORS.fold, frac: avg(res.fold) }] };
       });
       g.select(r, c);
-      showResult(grade, options.map((o) => ({ ...o, ev: NaN })), i, h('div', { class: 'grid-wrap small' }, g.el), `${className(r, c)} in ${spot.name}`);
+      const share = [...res.actions, res.fold].map((a) => a.reduce((s, v) => s + v, 0) / NUM_COMBOS);
+      const explain = (async () => {
+        let eq: number | null = null;
+        const opener = spot.villain ? charts.find((s) => s.id === `rfi-${spot.villain!.toLowerCase()}`) : undefined;
+        if (opener) {
+          const heroR = emptyRange(); heroR[combo] = 1;
+          try {
+            const e = await equityClient.request<EquityResult>({ type: 'equity', ranges: [heroR, resolveSpot(opener).actions[0]], board: [], dead: [], samples: 30_000 });
+            eq = e.equity[0];
+          } catch { /* explanation works without equity */ }
+        }
+        return explainPreflop(className(r, c), spot.hero, spot.villain, options, share, eq);
+      })();
+      showResult({ grade, options, chosen: i, note: `${className(r, c)} in ${spot.name}`, explain, review: !!due,
+        extra: h('div', null, h('h4', null, 'Whole range'), h('div', { class: 'grid-wrap small' }, g.el)),
+        next: { label: 'Next hand', run: next } });
     };
-    const hand = [COMBO_C1[combo], COMBO_C2[combo]];
-    const table = preflopTable(spot.hero as Seat, hand, spot.villain as Seat | undefined, spot.villain === 'SB' ? 3 : 2.5);
-    renderQuestion('6-max · 100bb · ' + spot.name, scenario, table, options, answer);
+    const table = preflopTable(spot.hero as Seat, heroCards, spot.villain as Seat | undefined, spot.villain === 'SB' ? 3 : 2.5);
+    renderQuestion('6-max · 100bb · ' + spot.name, scenario, table, options, answer, !!due);
   }
 
   // ----------------------------------------------------------- postflop
   async function nextPostflop() {
+    hand = null;
     if (!session.solved) {
       clear(stage, h('div', { class: 'empty' }, h('h3', null, 'Pick a postflop spot'),
         h('p', { class: 'muted' }, 'Drills deal you random hands from a solved spot and grade you on GTO frequency and EV loss. A random river solves in about a second.'),
@@ -83,51 +136,191 @@ export function trainerView(): HTMLElement {
         h('p', { class: 'note' }, 'Or set up any spot in the Solver tab; the trainer uses whatever is loaded there.')));
       return;
     }
+    if (fullHand) return startFullHand();
     clear(stage, h('p', { class: 'muted' }, 'Dealing…'));
+    postQ.tick();
+    const due = postQ.take((x) => x.tree === treeKey());
+    if (due) {
+      const v = await node(due.path);
+      const line = await describePath(due.path);
+      return presentDecision(v, due.path, line, due.hero, due.hi, true);
+    }
     for (let tries = 0; tries < 40; tries++) {
       const hero = Math.random() < 0.5 ? 0 : 1;
       const path: number[] = [], line: string[] = [];
       let v: NodeView | null = null;
       for (let step = 0; step < 30; step++) {
-        v = await solverClient.request<NodeView>({ type: 'node', path });
+        v = await node(path);
         if (v.kind === 'action') {
-          const n = v.hands[v.player].length, reach = v.reach[v.player];
           if (v.player === hero && Math.random() < 0.5) break;
-          const freq = v.actions.map((_, a) => { let s = 0; for (let i = 0; i < n; i++) s += reach[i] * v!.strategy![a * n + i]; return s; });
-          const a = weightedPick(freq);
+          const a = weightedPick(rangeFreqs(v));
           if (a < 0) { v = null; break; }
-          line.push(`${PLAYER(v.player)} ${v.actions[a].label}`);
+          line.push(`${seatOf(v.player)} ${v.actions[a].label}`);
           path.push(a);
         } else if (v.kind === 'chance') {
           const c = v.cards[Math.floor(Math.random() * v.cards.length)];
-          line.push(`${STREET(v.board.length + 1)} dealt`);
+          line.push(`${STREET(v.board.length + 1)} ${cardToString(c)}`);
           path.push(c);
         } else { v = null; break; }
       }
       if (!v || v.kind !== 'action' || v.player !== hero) continue;
       const hi = weightedPick(v.reach[hero]);
       if (hi < 0) continue;
-      const nodeView = v;
-      const n = nodeView.hands[hero].length, k = nodeView.hands[hero][hi];
-      const evs = await solverClient.request<Float32Array[]>({ type: 'actionEVs', path });
-      const options = nodeView.actions.map((a, ai) => ({ label: a.label, color: actionColor(a.kind, ai, nodeView.actions), freq: nodeView.strategy![ai * n + hi], ev: evs[ai][hi] }));
-      const facing = nodeView.actions.some((a) => a.kind === 'fold');
-      const category = `${STREET(nodeView.board.length)} · ${PLAYER(hero)} · ${facing ? 'facing a bet' : 'checked to / first in'}`;
-      const answer = (i: number) => {
-        const maxEV = Math.max(...options.map((o) => o.ev));
-        const lossPct = Math.max(0, (100 * (maxEV - options[i].ev)) / nodeView.pot);
-        const grade = gradeOf(options[i].freq, Math.max(...options.map((o) => o.freq)), lossPct);
-        addStat({ t: Date.now(), mode: 'postflop', category, grade, evLoss: lossPct });
-        showResult(grade, options, i, null, `EV loss: ${fmt(maxEV - options[i].ev, 2)} (${fmt(lossPct, 2)}% of pot)`);
-      };
-      const seats = session.positions;
-      const named = line.map((l) => l.replace(/^OOP/, seats[0]).replace(/^IP/, seats[1]));
-      renderQuestion(`${STREET(nodeView.board.length)} · you are ${seats[hero]} (${PLAYER(hero)}) · pot ${fmt(nodeView.pot, 2)} bb`,
-        named.length ? named.join(' → ') : `Start of the ${STREET(nodeView.board.length).toLowerCase()}.`,
-        postflopTable(nodeView, hero, [COMBO_C1[k], COMBO_C2[k]], named), options, answer);
-      return;
+      return presentDecision(v, path, line, hero, hi, false);
     }
     clear(stage, h('p', { class: 'err' }, 'Could not find a decision for you in this tree. Try a tree with more betting.'));
+  }
+
+  /** One graded decision. In full-hand mode `full.onDone` continues the hand with the chosen action. */
+  async function presentDecision(v: NodeView, path: number[], line: string[], hero: number, hi: number, review: boolean,
+    full?: { onDone: (chosen: number) => void }) {
+    const n = v.hands[hero].length, k = v.hands[hero][hi], heroCards = comboCards(k);
+    const evs = await solverClient.request<Float32Array[]>({ type: 'actionEVs', path });
+    const options: Option[] = v.actions.map((a, ai) => ({ label: a.label, kind: a.kind, color: actionColor(a.kind, ai, v.actions), freq: v.strategy![ai * n + hi], ev: evs[ai][hi] }));
+    const facing = Math.max(0, v.invested[1 - hero] - v.invested[hero]);
+    const street = streetOf(v.board)!;
+    const category = `${street} · ${PLAYER(hero)} · ${facing ? 'facing a bet' : 'checked to / first in'}`;
+    const cfg = session.config!;
+    const spr = cfg.effectiveStack / cfg.startingPot;
+    const potType = spr > 8 ? 'Single-raised pot' : spr > 2.5 ? '3-bet pot' : '4-bet+ pot';
+
+    const answer = (i: number) => {
+      const valid = options.filter((o) => Number.isFinite(o.ev));
+      const maxEV = valid.length ? Math.max(...valid.map((o) => o.ev)) : NaN;
+      const loss = Number.isFinite(maxEV) && Number.isFinite(options[i].ev) ? Math.max(0, maxEV - options[i].ev) : 0;
+      const lossPct = (100 * loss) / v.pot;
+      const grade = gradeOf(options[i].freq, Math.max(...options.map((o) => o.freq)), lossPct);
+      record({ t: Date.now(), mode: 'postflop', category, grade, evLoss: lossPct, street, position: seatOf(hero), potType, review });
+      if (isMiss(grade) && !full) postQ.add({ tree: treeKey(), path: [...path], hero, hi });
+      if (hand) hand.decisions.push({ grade, loss });
+      const freqs = rangeFreqs(v), tot = freqs.reduce((a, b) => a + b, 0);
+      const explain = (async () => {
+        let equity: number | null = null;
+        try {
+          const heroR = emptyRange(); heroR[k] = 1;
+          const vill = emptyRange();
+          v.hands[1 - hero].forEach((kk, j) => { vill[kk] = v.reach[1 - hero][j]; });
+          const e = await equityClient.request<EquityResult>({ type: 'equity', ranges: [heroR, vill], board: v.board, dead: [] });
+          equity = Number.isFinite(e.equity[0]) ? e.equity[0] : null;
+        } catch { /* no equity line */ }
+        return explainPostflop({ heroCards, board: v.board, villain: seatOf(1 - hero), options, chosen: i, equity, facing, pot: v.pot,
+          rangeFreqs: tot ? v.actions.map((a, ai) => ({ label: a.label, freq: freqs[ai] / tot })) : undefined });
+      })();
+      showResult({ grade, options, chosen: i, review, explain,
+        note: `EV loss: ${fmt(loss, 2)} bb (${fmt(lossPct, 2)}% of pot)`,
+        extra: rangeGrid(v, hero, k),
+        next: full ? { label: 'Continue hand', run: () => full.onDone(i) } : { label: 'Next hand', run: next } });
+    };
+    renderQuestion(`${street} · you are ${seatOf(hero)} (${PLAYER(hero)}) · pot ${fmt(v.pot, 2)} bb`,
+      line.length ? line.join(' → ') : `Start of the ${street.toLowerCase()}.`,
+      postflopTable(v, hero, heroCards, line, {}), options, answer, review);
+  }
+
+  // ------------------------------------------------------- full hands
+  async function startFullHand() {
+    clear(stage, h('p', { class: 'muted' }, 'Dealing…'));
+    const root = await node([]);
+    const hero = Math.random() < 0.5 ? 0 : 1, vill = 1 - hero;
+    const hi = weightedPick(root.reach[hero]);
+    if (hi < 0) { clear(stage, h('p', { class: 'err' }, 'Could not deal a hand from this spot.')); return; }
+    const heroCards = comboCards(root.hands[hero][hi]);
+    const vw = Float32Array.from(root.reach[vill], (w, j) => (comboCards(root.hands[vill][j]).some((c) => heroCards.includes(c)) ? 0 : w));
+    const vi = weightedPick(vw);
+    if (vi < 0) { clear(stage, h('p', { class: 'err' }, 'Could not deal a hand from this spot.')); return; }
+    hand = { path: [], hero, hi, vi, heroCards, villCards: comboCards(root.hands[vill][vi]), line: [], decisions: [], lastActor: -1 };
+    advance();
+  }
+
+  async function advance() {
+    const st = hand!;
+    for (let guard = 0; guard < 60; guard++) {
+      const v = await node(st.path);
+      if (v.kind === 'action' && v.player === st.hero) {
+        return presentDecision(v, st.path, st.line, st.hero, st.hi, false, {
+          onDone: (chosen) => { st.line.push(`${seatOf(st.hero)} ${v.actions[chosen].label}`); st.path.push(chosen); st.lastActor = st.hero; advance(); },
+        });
+      }
+      if (v.kind === 'action') {
+        const n = v.hands[v.player].length;
+        const a = Math.max(0, weightedPick(v.actions.map((_, ai) => v.strategy![ai * n + st.vi])));
+        st.line.push(`${seatOf(v.player)} ${v.actions[a].label}`);
+        st.path.push(a); st.lastActor = v.player;
+        continue;
+      }
+      if (v.kind === 'chance') {
+        const dead = [...st.heroCards, ...st.villCards];
+        const live = v.cards.filter((c) => !dead.includes(c));
+        const c = live[Math.floor(Math.random() * live.length)];
+        st.line.push(`${STREET(v.board.length + 1)} ${cardToString(c)}`);
+        st.path.push(c);
+        continue;
+      }
+      return finishHand(v);
+    }
+  }
+
+  function finishHand(v: NodeView) {
+    const st = hand!;
+    const vill = 1 - st.hero;
+    let banner: string, reveal = false;
+    if (v.kind === 'fold') {
+      banner = `${seatOf(1 - st.lastActor)} wins ${fmt(v.invested[0] + v.invested[1], 1)} bb`;
+    } else {
+      reveal = true;
+      const hs = evaluate([...st.heroCards, ...v.board]), vs = evaluate([...st.villCards, ...v.board]);
+      banner = hs === vs ? `Split pot ${fmt(v.pot, 1)} bb` : `${seatOf(hs > vs ? st.hero : vill)} wins ${fmt(v.pot, 1)} bb`;
+    }
+    const table = postflopTable(v, st.hero, st.heroCards, st.line, { villainCards: reveal ? st.villCards : undefined, banner, toAct: undefined });
+    const tw = h('div', { class: 'table-wrap' }); tw.append(renderTable(table));
+    const loss = st.decisions.reduce((a, d) => a + d.loss, 0);
+    const count = (g: Grade) => st.decisions.filter((d) => d.grade === g).length;
+    clear(stage, h('div', { class: 'q-title' }, 'Hand complete'), h('div', { class: 'q-scenario' }, st.line.join(' → ')), tw,
+      h('div', { class: 'hand-summary' },
+        h('div', { class: 'stat-tiles' }, tile('Decisions', String(st.decisions.length)), tile('Total EV loss', `${fmt(loss, 2)} bb`),
+          tile('Good / misses', `${count('perfect') + count('good')} / ${count('inaccuracy') + count('mistake')}`)),
+        h('p', { class: 'muted' }, 'The result comes from one random runout; judge your decisions by EV loss, not by who won the pot.'),
+        h('button', { class: 'primary', onclick: next }, 'Next hand ⏎')));
+    keyHandler = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); next(); } };
+  }
+
+  // --------------------------------------------------------- helpers
+  const node = (path: number[]) => solverClient.request<NodeView>({ type: 'node', path });
+  const seatOf = (p: number) => session.positions[p];
+
+  /** Reach-weighted action frequencies of the acting player's whole range. */
+  function rangeFreqs(v: NodeView): number[] {
+    const n = v.hands[v.player].length, reach = v.reach[v.player];
+    return v.actions.map((_, a) => { let s = 0; for (let i = 0; i < n; i++) s += reach[i] * v.strategy![a * n + i]; return s; });
+  }
+
+  async function describePath(path: number[]): Promise<string[]> {
+    const line: string[] = [];
+    for (let i = 0; i < path.length; i++) {
+      const v = await node(path.slice(0, i));
+      line.push(v.kind === 'chance' ? `${STREET(v.board.length + 1)} ${cardToString(path[i])}` : `${seatOf(v.player)} ${v.actions[path[i]].label}`);
+    }
+    return line;
+  }
+
+  function rangeGrid(v: NodeView, hero: number, k: number): HTMLElement {
+    const n = v.hands[hero].length;
+    const cellOf = Int32Array.from(v.hands[hero], (kk) => { const [r, c] = classOfCombo(kk); return r * 13 + c; });
+    const g = new RangeGrid();
+    g.render((r, c) => {
+      const cell = r * 13 + c;
+      let reach = 0;
+      const by = v.actions.map(() => 0);
+      cellOf.forEach((x, i) => {
+        if (x !== cell || v.reach[hero][i] <= 0) return;
+        reach += v.reach[hero][i];
+        v.actions.forEach((_, a) => { by[a] += v.reach[hero][i] * v.strategy![a * n + i]; });
+      });
+      if (!reach) return { fill: 0, dim: true };
+      return { fill: reach / CLASS_COMBOS[cell].length, bars: v.actions.map((a, ai) => ({ color: actionColor(a.kind, ai, v.actions), frac: by[ai] / reach })) };
+    });
+    const [r, c] = classOfCombo(k);
+    g.select(r, c);
+    return h('div', null, h('h4', null, 'Your whole range here'), h('div', { class: 'grid-wrap small' }, g.el));
   }
 
   async function loadSpot(which: 'river' | number) {
@@ -148,14 +341,14 @@ export function trainerView(): HTMLElement {
         if (el) el.textContent = `Iteration ${pr.iteration} · exploitability ${pr.exploitabilityPct.toFixed(2)}% of pot`;
       });
       session.set(true, cfg, res.exploitabilityPct, preset.positions, 'trainer');
-      nextPostflop();
     } catch (e) {
       toast((e as Error).message, 'error');
       session.set(false, null, NaN, undefined, 'trainer');
     }
+    nextPostflop();
   }
 
-  function postflopTable(v: NodeView, hero: number, heroCards: number[], line: string[]): TableState {
+  function postflopTable(v: NodeView, hero: number, heroCards: number[], line: string[], extra: Partial<TableState>): TableState {
     const cfg = session.config!, [oopSeat, ipSeat] = session.positions;
     const heroSeat = hero === 0 ? oopSeat : ipSeat, villSeat = hero === 0 ? ipSeat : oopSeat;
     const base = Math.min(v.invested[0], v.invested[1]);
@@ -165,55 +358,86 @@ export function trainerView(): HTMLElement {
     for (const s of SEATS) seats[s] = { status: 'folded', stack: 100 };
     seats[heroSeat] = { status: 'hero', stack: stackOf(hero), bet: v.invested[hero] - base || undefined };
     seats[villSeat] = { status: 'villain', stack: stackOf(1 - hero), bet: v.invested[1 - hero] - base || undefined, action: lastBy(villSeat) };
-    return { hero: heroSeat, seats, pot: 2 * base, board: v.board, heroCards, toAct: heroSeat };
+    return { hero: heroSeat, seats, pot: 2 * base, board: v.board, heroCards, toAct: heroSeat, ...extra };
   }
 
   // ------------------------------------------------------------- shared
+  function record(r: DrillRecord) {
+    addStat(r);
+    lastDelta = rate(r.grade).delta;
+  }
+
   function renderQuestion(title: string, scenario: string, table: TableState,
-    options: { label: string; color: string }[], answer: (i: number) => void) {
+    options: { label: string; color: string }[], answer: (i: number) => void, review: boolean) {
     const buttons = h('div', { class: 'actions big' }, ...options.map((o, i) => h('button', { class: 'act', style: `--c:${o.color}`, onclick: () => answer(i) },
       h('span', null, o.label), h('kbd', null, String(i + 1)))));
     const tableWrap = h('div', { class: 'table-wrap' });
     tableWrap.append(renderTable(table));
-    clear(stage, h('div', { class: 'q-title' }, title), h('div', { class: 'q-scenario' }, scenario),
+    clear(stage, review ? h('div', { class: 'review-badge' }, 'Review: you missed this spot earlier') : null,
+      h('div', { class: 'q-title' }, title), h('div', { class: 'q-scenario' }, scenario),
       tableWrap, buttons, h('div', { class: 'q-result' }));
     keyHandler = (e) => { const i = Number(e.key) - 1; if (i >= 0 && i < options.length) answer(i); };
   }
 
-  function showResult(grade: Grade, options: { label: string; color: string; freq: number; ev: number }[], chosen: number, extra: HTMLElement | null, note: string) {
+  function showResult(a: ResultArgs) {
     const res = stage.querySelector('.q-result') as HTMLElement;
-    stage.querySelectorAll<HTMLButtonElement>('.actions .act').forEach((b, i) => { b.disabled = true; if (i === chosen) b.classList.add('chosen'); });
-    clear(res, h('div', { class: `verdict v-${grade}` }, GRADE_TEXT[grade]), h('div', { class: 'muted' }, note),
-      h('table', { class: 'combo-table' }, h('tr', null, h('th', null, 'Action'), h('th', null, 'GTO freq'), h('th', null, 'EV')),
-        ...options.map((o, i) => h('tr', { class: i === chosen ? 'chosen' : '' }, h('td', null, h('i', { class: 'dot', style: `background:${o.color}` }), o.label),
-          h('td', null, pct(o.freq, 0)), h('td', null, fmt(o.ev, 2))))),
-      extra, h('button', { class: 'primary', onclick: next }, 'Next hand ⏎'));
-    keyHandler = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); next(); } };
+    stage.querySelectorAll<HTMLButtonElement>('.actions .act').forEach((b, i) => { b.disabled = true; if (i === a.chosen) b.classList.add('chosen'); });
+    const hasEV = a.options.some((o) => Number.isFinite(o.ev));
+    const why = h('ul', { class: 'explain' }, h('li', { class: 'muted' }, 'Working out why…'));
+    a.explain.then((lines) => clear(why, ...lines.map((l) => h('li', null, l))), () => clear(why));
+    clear(res,
+      h('div', { class: 'verdict-row' }, h('div', { class: `verdict v-${a.grade}` }, GRADE_TEXT[a.grade]),
+        h('span', { class: `rating-delta ${lastDelta >= 0 ? 'up' : 'down'}` }, `${lastDelta >= 0 ? '+' : ''}${lastDelta} rating`)),
+      h('div', { class: 'muted' }, a.note),
+      h('div', { class: 'result-grid' },
+        h('div', null,
+          h('table', { class: 'combo-table' }, h('tr', null, h('th', null, 'Action'), h('th', null, 'GTO freq'), hasEV ? h('th', null, 'EV (bb)') : null),
+            ...a.options.map((o, i) => h('tr', { class: i === a.chosen ? 'chosen' : '' }, h('td', null, h('i', { class: 'dot', style: `background:${o.color}` }), o.label),
+              h('td', null, pct(o.freq, 0)), hasEV ? h('td', null, fmt(o.ev, 2)) : null))),
+          h('h4', null, 'Why'), why),
+        a.extra ?? null),
+      h('button', { class: 'primary', onclick: a.next.run }, `${a.next.label} ⏎`));
+    keyHandler = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); a.next.run(); } };
     renderStats();
   }
 
   function renderStats() {
     const s = getStats();
     const ok = (g: Grade) => g === 'perfect' || g === 'good';
-    const cats = new Map<string, { n: number; ok: number; loss: number; nl: number }>();
-    for (const r of s) {
-      const c = cats.get(r.category) ?? { n: 0, ok: 0, loss: 0, nl: 0 };
-      c.n++; if (ok(r.grade)) c.ok++;
-      if (Number.isFinite(r.evLoss)) { c.loss += r.evLoss; c.nl++; }
-      cats.set(r.category, c);
-    }
-    const leaks = [...cats.entries()].filter(([, c]) => c.n >= 3).sort((a, b) => a[1].ok / a[1].n - b[1].ok / b[1].n).slice(0, 8);
-    const post = s.filter((r) => Number.isFinite(r.evLoss));
-    clear(statsEl, h('h3', null, 'Your stats'),
-      h('div', { class: 'stat-tiles' },
+    const acc = (rs: DrillRecord[]) => (rs.length ? rs.filter((r) => ok(r.grade)).length / rs.length : NaN);
+    const group = (key: (r: DrillRecord) => string | undefined) => {
+      const m = new Map<string, DrillRecord[]>();
+      for (const r of s) { const k = key(r); if (!k) continue; if (!m.has(k)) m.set(k, []); m.get(k)!.push(r); }
+      return m;
+    };
+    const lossOf = (rs: DrillRecord[]) => { const l = rs.filter((r) => Number.isFinite(r.evLoss)); return l.length ? l.reduce((a, r) => a + r.evLoss, 0) / l.length : NaN; };
+    const rating = getRating();
+    const byStreet = group((r) => r.street), byPos = group((r) => r.position), byPot = group((r) => r.potType), byCat = group((r) => r.category);
+    const leaks = [...byCat.entries()].filter(([, rs]) => rs.length >= 3).sort((a, b) => acc(a[1]) - acc(b[1])).slice(0, 6);
+    const reviewDue = preQ.count() + postQ.count((x) => x.tree === treeKey());
+    const bar = (label: string, rs: DrillRecord[] | undefined) => h('div', { class: 'acc-row' }, h('span', null, label),
+      h('div', { class: 'eq-bar' }, h('i', { style: `width:${rs?.length ? acc(rs) * 100 : 0}%;background:${heat(rs?.length ? acc(rs) : NaN, 1)}` })),
+      h('b', null, rs?.length ? pct(acc(rs), 0) : '–'), h('span', { class: 'muted' }, rs?.length ? String(rs.length) : ''));
+    clear(statsEl, h('h3', null, 'Your progress'),
+      h('div', { class: 'stat-tiles four' },
+        tile('Rating', String(rating.value)),
         tile('Hands', String(s.length)),
-        tile('Accuracy', s.length ? pct(s.filter((r) => ok(r.grade)).length / s.length, 0) : '–'),
-        tile('Avg EV loss', post.length ? fmt(post.reduce((a, r) => a + r.evLoss, 0) / post.length, 2) + '% pot' : '–')),
+        tile('Accuracy', s.length ? pct(acc(s), 0) : '–'),
+        tile('Avg EV loss', Number.isFinite(lossOf(s)) ? fmt(lossOf(s), 2) + '%' : '–')),
+      reviewDue ? h('p', { class: 'note' }, `${reviewDue} missed spot${reviewDue === 1 ? '' : 's'} queued for review; they come back every few hands until you get them right.`) : null,
+      h('h4', null, 'Accuracy by street'), ...STREETS.map((st) => bar(st, byStreet.get(st))),
+      h('h4', null, 'Position matrix'),
+      h('div', { class: 'pos-matrix' }, ...SEATS.map((seat) => {
+        const rs = byPos.get(seat);
+        const a = rs?.length ? acc(rs) : NaN;
+        return h('div', { class: 'pos-cell', style: `background:${heat(a, 0.55)}` }, h('b', null, seat), h('span', null, rs?.length ? pct(a, 0) : '–'), h('small', null, rs?.length ? `${rs.length} hands` : ''));
+      })),
+      byPot.size ? h('div', null, h('h4', null, 'By pot type'), ...[...byPot.entries()].map(([k, rs]) => bar(k, rs))) : null,
       h('h4', null, 'Leak finder'),
       leaks.length ? h('table', { class: 'combo-table' }, h('tr', null, h('th', null, 'Spot'), h('th', null, 'Hands'), h('th', null, 'Accuracy'), h('th', null, 'EV loss')),
-        ...leaks.map(([name, c]) => h('tr', null, h('td', null, name), h('td', null, String(c.n)), h('td', null, pct(c.ok / c.n, 0)), h('td', null, c.nl ? fmt(c.loss / c.nl, 2) + '%' : '–'))))
+        ...leaks.map(([name, rs]) => h('tr', null, h('td', null, name), h('td', null, String(rs.length)), h('td', null, pct(acc(rs), 0)), h('td', null, Number.isFinite(lossOf(rs)) ? fmt(lossOf(rs), 2) + '%' : '–'))))
         : h('p', { class: 'muted' }, 'Play at least 3 hands in a spot to see your weakest areas.'),
-      s.length ? h('button', { class: 'ghost sm', onclick: () => { clearStats(); renderStats(); } }, 'Reset stats') : null);
+      s.length ? h('button', { class: 'ghost sm', onclick: () => { clearStats(); resetRating(); preQ.clear(); postQ.clear(); renderStats(); } }, 'Reset progress') : null);
   }
 
   document.addEventListener('keydown', (e) => {
@@ -225,7 +449,7 @@ export function trainerView(): HTMLElement {
 
   renderMode(); nextPreflop(); renderStats();
   return h('section', { class: 'view trainer' },
-    h('div', { class: 'panel' }, h('div', { class: 'row' }, modeSeg, spotFilter, newSpotBtn), stage),
+    h('div', { class: 'panel' }, h('div', { class: 'row' }, modeSeg, spotFilter, newSpotBtn, fullToggle), stage),
     statsEl);
 }
 

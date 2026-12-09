@@ -9,7 +9,7 @@ export type WorkerRequest =
   | { id: number; type: 'stop' }
   | { id: number; type: 'node'; path: number[] }
   | { id: number; type: 'actionEVs'; path: number[] }
-  | { id: number; type: 'equity'; ranges: Range[]; board: number[]; dead: number[] };
+  | { id: number; type: 'equity'; ranges: Range[]; board: number[]; dead: number[]; samples?: number };
 
 export interface NodeView {
   kind: 'action' | 'chance' | 'fold' | 'showdown';
@@ -89,7 +89,7 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
         return;
       }
       case 'equity': {
-        post({ id: req.id, result: computeEquity(req.ranges, req.board, req.dead) });
+        post({ id: req.id, result: computeEquity(req.ranges, req.board, req.dead, req.samples) });
         return;
       }
     }
