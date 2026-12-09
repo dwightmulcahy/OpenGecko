@@ -59,11 +59,11 @@ Large flop trees are refused by the memory guard.
 - [x] ICM push/fold (3-handed) with chip-EV comparison
 - [ ] ICM postflop, bubble with more players, MTT and Spin trees (#5)
 
-## Version label, What's new and About dialog
+## Version label, Build information and What's new
 
-The page header shows the build version (`v1.4.2` for releases, `dev <commit>` for local builds). Clicking it opens the **What's new** dialog (`src/whats-new.js`): release notes from `changelog.json`, which the release workflow builds from Conventional Commit subjects between tags (`scripts/build_changelog.py` → `src/changelog.json`; other builds get an empty placeholder). After an upgrade it also opens once by itself when there are user-facing changes.
+The build version sits next to the OpenGecko title (`v1.4.2` for releases, `dev <commit>` for local builds). Clicking it opens the **Build information** dialog, the same one the other apps use: version, commit, edition, build time, server start time, links to the release notes and issue tracker, and **Copy details** for bug reports.
 
-The **About** link next to it opens a dialog with version, commit, edition, build time, server start time, links to the release notes and issue tracker, and **Copy details** for bug reports.
+The **What's new** link in the header (shown once there are notes) opens the release notes dialog (`src/public/whats-new.js`): release notes from `changelog.json`, which the release workflow builds from Conventional Commit subjects between tags (`scripts/build_changelog.py` → `src/changelog.json`; other builds get an empty placeholder). After an upgrade it also opens once by itself when there are user-facing changes.
 
 `scripts/build.mjs` writes this to `build.json` and embeds it in `index.html` (so it also works without a server):
 

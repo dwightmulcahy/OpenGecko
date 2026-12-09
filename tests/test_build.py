@@ -113,7 +113,7 @@ def test_changelog_placeholder_and_release_notes(tmp_path):
     assert json.loads((out / "changelog.json").read_text()) == {"current": "1.2.0", "repository": "me/app", "releases": []}
     html = (out / "index.html").read_text()
     assert '<script src="./whats-new.js" data-src="changelog.json"' in html and (out / "whats-new.js").is_file()
-    assert 'id="buildVersion" data-whats-new' in html and 'id="aboutLink"' in html
+    assert 'id="buildVersion"' in html and 'data-whats-new' in html
     notes = ROOT / "src" / "changelog.json"
     assert not notes.exists()
     try:

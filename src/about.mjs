@@ -1,4 +1,4 @@
-// Version label (opens "What's new" via data-whats-new, see whats-new.js) + About dialog. Build info comes from the <script id="build-info"> JSON that
+// Version label next to the title: opens the "Build information" dialog (same as the other apps). Build info comes from the <script id="build-info"> JSON that
 // scripts/build.mjs embeds; the server start time from GET /api/about (absent offline).
 
 export function readBuildInfo(doc = document) {
@@ -58,8 +58,12 @@ export async function openAbout(info, appName = document.title) {
   const status = el('p', { className: 'about-status', role: 'status' });
   const copy = el('button', { type: 'button', textContent: 'Copy details' });
   const close = el('button', { type: 'button', textContent: 'Close', className: 'primary' });
-  const dlg = el('dialog', { className: 'about', ariaLabel: `About ${appName}` },
-    el('h2', { textContent: appName }), dl, links, status, el('div', { className: 'about-actions' }, copy, close));
+  const x = el('button', { type: 'button', textContent: '✕', className: 'about-x', ariaLabel: 'Close build information' });
+  const dlg = el('dialog', { className: 'about', ariaLabel: 'Build information' },
+    el('div', { className: 'about-header' }, el('h2', { textContent: 'Build information' }), x),
+    el('p', { className: 'about-app', textContent: appName }), dl, links, status, el('div', { className: 'about-actions' }, copy, close));
+  x.addEventListener('click', () => dlg.close());
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); }); // backdrop click
   copy.addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(text); status.textContent = 'Copied.'; } catch { status.textContent = "Couldn't copy. Select the text instead."; }
   });
@@ -70,19 +74,12 @@ export async function openAbout(info, appName = document.title) {
   return dlg;
 }
 
-export function initVersionLabel(button = document.getElementById('buildVersion'), about = document.getElementById('aboutLink')) {
+export function initVersionLabel(button = document.getElementById('buildVersion')) {
   const info = readBuildInfo();
-  if (!info) return;
-  if (button) {
-    button.textContent = buildLabel(info);
-    button.title = "What's new";
-    button.setAttribute('aria-label', `Version ${buildLabel(info)}: what's new`);
-    button.hidden = false;
-  }
-  if (about) {
-    about.title = 'About this build';
-    about.setAttribute('aria-label', 'About: show build details');
-    about.hidden = false;
-    about.addEventListener('click', () => openAbout(info));
-  }
+  if (!info || !button) return;
+  button.textContent = buildLabel(info);
+  button.title = 'Build information';
+  button.setAttribute('aria-label', `Version ${buildLabel(info)}: show build information`);
+  button.hidden = false;
+  button.addEventListener('click', () => openAbout(info, 'OpenGecko'));
 }

@@ -271,3 +271,21 @@ table.sizes td { padding: 3px 6px 3px 0; }
 .pf-compare .grid-wrap.small { width: 100%; }
 .result-grid:has(.pf-compare) { grid-template-columns: 1fr; }
 .pf-compare .grid-wrap.small { max-width: 420px; }
+
+/* version next to the title + Build information dialog (matches the other apps) */
+.build-info-trigger { font-size: 12px; font-weight: 600; color: var(--muted); background: transparent; border: 0; padding: 2px 6px; margin: 0 2px 0 6px; border-radius: 6px; align-self: center; font-variant-numeric: tabular-nums; }
+.build-info-trigger:hover, .build-info-trigger:focus-visible { color: var(--text); background: var(--panel2); border: 0; }
+.build-info-trigger[hidden] { display: none; }
+.whats-new-link { font-size: 13px; color: var(--muted); background: none; border: 0; text-decoration: underline; padding: 2px 4px; }
+.whats-new-link:hover { color: var(--text); border: 0; }
+.whats-new-link[hidden] { display: none; }
+dialog.about { width: min(520px, calc(100vw - 32px)); background: var(--panel); color: var(--text); border: 1px solid #3a5147; border-radius: 16px; box-shadow: 0 24px 80px #000b; padding: 22px; }
+dialog.about::backdrop { background: rgb(2 6 4 / .85); }
+.about-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.about-header h2 { margin: 0; font-size: 20px; }
+.about-x { background: transparent; border: 0; color: var(--muted); font-size: 16px; padding: 4px 8px; }
+.about-x:hover { color: var(--text); background: var(--panel2); }
+.about-app { color: var(--muted); margin: 4px 0 14px; font-size: 13px; }
+dialog.about .about-kv { grid-template-columns: max-content 1fr; gap: 9px 16px; }
+dialog.about .about-kv dt { color: var(--muted); font-weight: 700; }
+dialog.about .about-actions button.primary { color: var(--accent-ink); }
