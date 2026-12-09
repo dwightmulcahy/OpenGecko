@@ -243,3 +243,25 @@ table.sizes td { padding: 3px 6px 3px 0; }
 .replay-nav { display: flex; justify-content: center; align-items: center; gap: 14px; margin: 4px 0 10px; }
 .replay .you { color: var(--accent); font-weight: 700; }
 @media (max-width: 900px) { .history-body { grid-template-columns: 1fr; } .hand-list { max-height: 260px; } }
+
+/* decision header: fixed badge slot + prominent prompt */
+.q-head { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.review-badge.slot-hidden { visibility: hidden; }
+.q-prompt { margin: 8px auto 2px; width: fit-content; max-width: 100%; padding: 10px 18px; border-radius: 12px; background: #1d2d24; border: 1px solid #2f4a3a; font-size: clamp(16px, 2vw, 20px); font-weight: 600; text-align: center; color: var(--text); }
+.q-prompt.live { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(155,225,93,.15); }
+.q-prompt .arrow { color: var(--accent); margin: 0 4px; }
+.seat-tag { display: inline-block; padding: 1px 9px; border-radius: 7px; font-weight: 800; }
+.seat-tag.hero { background: var(--accent); color: var(--accent-ink); }
+.seat-tag.villain { background: #f0a33a; color: #2a1800; }
+.your-action { fill: var(--accent); font-size: 12px; font-weight: 800; letter-spacing: .08em; }
+.trainer .table-wrap[title] { cursor: pointer; }
+
+/* table action animation */
+@keyframes seat-fold { from { opacity: 1; } to { opacity: .38; } }
+@keyframes seat-pulse { 0% { transform: scale(1); } 40% { transform: scale(1.06); } 100% { transform: scale(1); } }
+@keyframes chip-in { from { transform: translate(var(--dx), var(--dy)); opacity: 0; } 30% { opacity: 1; } to { transform: none; opacity: 1; } }
+@keyframes glow { 0%, 100% { filter: drop-shadow(0 0 4px rgba(155,225,93,.5)); } 50% { filter: drop-shadow(0 0 12px rgba(155,225,93,.95)); } }
+.tseat.just-acted { transform-box: fill-box; transform-origin: center; animation: seat-pulse .45s ease-out; }
+.tseat.s-folded.just-acted { animation: seat-fold .45s ease-out both; }
+.tchips.chip-in { animation: chip-in .5s ease-out both; }
+.to-act .tseat-box { animation: glow 1.2s ease-in-out infinite; }

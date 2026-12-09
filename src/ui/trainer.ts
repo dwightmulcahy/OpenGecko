@@ -10,7 +10,7 @@ import { RangeGrid, heat } from './grid';
 import { equityClient, solverClient } from './client';
 import { PLAYER, STREET, actionColor, session } from './session';
 import { addStat, clearStats, getCharts, getStats, type DrillRecord, type Grade } from './store';
-import { preflopTable, renderTable, SEATS, type Seat, type TableState } from './table';
+import { preflopFrames, preflopTable, renderTable, SEATS, type Seat, type TableState } from './table';
 import { ReviewQueue, explainPostflop, explainPreflop, getRating, rate, resetRating } from './coach';
 import { newHandId, saveHand, type HandRecord, type ReplayStep } from './history';
 import { historyView } from './replayView';
@@ -53,6 +53,12 @@ interface HandState {
 export function trainerView(): HTMLElement {
   let mode: 'preflop' | 'postflop' | 'history' = 'preflop';
   let pendingQ: { title: string; scenario: string; table: TableState } | null = null;
+  let questionSeq = 0;
+  const ANIM_KEY = 'opengecko.animate.v1';
+  const animateOn = () => { try { return localStorage.getItem(ANIM_KEY) !== '0'; } catch { return true; } };
+  const animToggle = h('label', { class: 'toggle', title: 'Replay the folds and bets before each decision' },
+    h('input', { type: 'checkbox', checked: animateOn(), onchange: (e: Event) => { try { localStorage.setItem(ANIM_KEY, (e.target as HTMLInputElement).checked ? '1' : '0'); } catch { /* ignore */ } } }),
+    ' Animate action');
   let fullHand = false;
   let hand: HandState | null = null;
   let lastDelta = 0;
@@ -131,8 +137,13 @@ export function trainerView(): HTMLElement {
         extra: h('div', null, h('h4', null, 'Whole range'), h('div', { class: 'grid-wrap small' }, g.el)),
         next: { label: 'Next hand', run: next } });
     };
-    const table = preflopTable(spot.hero as Seat, heroCards, spot.villain as Seat | undefined, spot.villain === 'SB' ? 3 : 2.5);
-    renderQuestion('6-max · 100bb · ' + spot.name, scenario, table, options, answer, !!due);
+    const open = spot.villain === 'SB' ? 3 : 2.5;
+    const table = preflopTable(spot.hero as Seat, heroCards, spot.villain as Seat | undefined, open);
+    const prompt = spot.villain
+      ? [seatTag(spot.villain, 'villain'), ` opens ${open} bb `, h('span', { class: 'arrow' }, '→'), ' your action in the ', seatTag(spot.hero, 'hero')]
+      : ['Folded to you ', h('span', { class: 'arrow' }, '→'), ' your action in the ', seatTag(spot.hero, 'hero')];
+    renderQuestion('6-max · 100bb · ' + spot.name, scenario, table, options, answer, !!due, prompt,
+      preflopFrames(spot.hero as Seat, heroCards, spot.villain as Seat | undefined, open));
   }
 
   // ----------------------------------------------------------- postflop
@@ -222,9 +233,29 @@ export function trainerView(): HTMLElement {
         extra: rangeGrid(v, hero, k),
         next: full ? { label: 'Continue hand', run: () => full.onDone(i) } : { label: 'Next hand', run: next } });
     };
+    // Actions on the current street (line and path entries line up one to one)
+    let streetStart = 0;
+    line.forEach((l, j) => { if (/^(Flop|Turn|River) /.test(l)) streetStart = j + 1; });
+    const villSeat = seatOf(1 - hero);
+    const lastVill = line.slice(streetStart).reverse().find((l) => l.startsWith(villSeat + ' '));
+    const prompt = [
+      ...(lastVill ? [seatTag(villSeat, 'villain'), ' ' + verb(lastVill.slice(villSeat.length + 1)) + ' ']
+        : [`${street === 'Flop' ? 'Flop' : street} dealt `]),
+      h('span', { class: 'arrow' }, '→'), ' your action in the ', seatTag(seatOf(hero), 'hero'),
+    ];
+    const frames: TableState[] = [];
+    if (animateOn() && path.length > streetStart) {
+      const first = await node(path.slice(0, streetStart));
+      frames.push(postflopTable(first, hero, heroCards, line.slice(0, streetStart), { toAct: seatOf(first.player) }));
+      for (let j = streetStart; j < path.length; j++) {
+        const after = await node(path.slice(0, j + 1));
+        const actor = line[j].split(' ')[0] as Seat;
+        frames.push(postflopTable(after, hero, heroCards, line.slice(0, j + 1), { justActed: actor, toAct: after.kind === 'action' ? seatOf(after.player) : undefined }));
+      }
+    }
     renderQuestion(`${street} · you are ${seatOf(hero)} (${PLAYER(hero)}) · pot ${fmt(v.pot, 2)} bb`,
       line.length ? line.join(' → ') : `Start of the ${street.toLowerCase()}.`,
-      postflopTable(v, hero, heroCards, line, {}), options, answer, review);
+      postflopTable(v, hero, heroCards, line, {}), options, answer, review, prompt, frames);
   }
 
   // ------------------------------------------------------- full hands
@@ -381,17 +412,47 @@ export function trainerView(): HTMLElement {
     lastDelta = rate(r.grade).delta;
   }
 
+  /**
+   * Shows a decision. `prompt` is the highlighted "what happened, your move" line; `frames`
+   * (optional) replay the action leading up to it on the table before the buttons unlock.
+   */
   function renderQuestion(title: string, scenario: string, table: TableState,
-    options: { label: string; color: string }[], answer: (i: number) => void, review: boolean) {
+    options: { label: string; color: string }[], answer: (i: number) => void, review: boolean,
+    prompt?: (string | Node)[], frames: TableState[] = []) {
     const buttons = h('div', { class: 'actions big' }, ...options.map((o, i) => h('button', { class: 'act', style: `--c:${o.color}`, onclick: () => answer(i) },
       h('span', null, o.label), h('kbd', null, String(i + 1)))));
     const tableWrap = h('div', { class: 'table-wrap' });
-    tableWrap.append(renderTable(table));
     pendingQ = { title, scenario, table };
-    clear(stage, review ? h('div', { class: 'review-badge' }, 'Review: you missed this spot earlier') : null,
-      h('div', { class: 'q-title' }, title), h('div', { class: 'q-scenario' }, scenario),
-      tableWrap, buttons, h('div', { class: 'q-result' }));
-    keyHandler = (e) => { const i = Number(e.key) - 1; if (i >= 0 && i < options.length) answer(i); };
+    const token = ++questionSeq;
+    const ready = () => {
+      if (token !== questionSeq) return;
+      tableWrap.replaceChildren(renderTable(table));
+      tableWrap.onclick = null;
+      buttons.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+      promptEl.classList.add('live');
+      keyHandler = (e) => { const i = Number(e.key) - 1; if (i >= 0 && i < options.length) answer(i); };
+    };
+    const promptEl = h('div', { class: 'q-prompt' }, ...(prompt ?? [scenario]));
+    // The review badge always takes its slot (hidden when unused) so the table never shifts.
+    clear(stage, h('div', { class: 'q-head' },
+      h('div', { class: 'review-badge' + (review ? '' : ' slot-hidden') }, 'Review: you missed this spot earlier'),
+      h('div', { class: 'q-title' }, title)),
+      promptEl, tableWrap, buttons, h('div', { class: 'q-result' }));
+    const animate = animateOn() && frames.length > 0 && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!animate) { ready(); return; }
+    buttons.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    keyHandler = (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); skip(); } };
+    tableWrap.title = 'Click to skip the animation';
+    let i = 0, timer = 0;
+    const skip = () => { clearTimeout(timer); ready(); };
+    tableWrap.onclick = skip;
+    const step = () => {
+      if (token !== questionSeq) return;
+      if (i >= frames.length) { ready(); return; }
+      tableWrap.replaceChildren(renderTable(frames[i++]));
+      timer = window.setTimeout(step, i === 1 ? 500 : 650);
+    };
+    step();
   }
 
   function showResult(a: ResultArgs) {
@@ -475,8 +536,25 @@ export function trainerView(): HTMLElement {
 
   renderMode(); nextPreflop(); renderStats();
   return h('section', { class: 'view trainer' },
-    h('div', { class: 'panel' }, h('div', { class: 'row' }, modeSeg, spotFilter, newSpotBtn, fullToggle), stage),
+    h('div', { class: 'panel' }, h('div', { class: 'row wrap' }, modeSeg, spotFilter, newSpotBtn, fullToggle, h('span', { class: 'spacer' }), animToggle), stage),
     statsEl);
+}
+
+function seatTag(seat: string, kind: 'hero' | 'villain') { return h('span', { class: `seat-tag ${kind}` }, seat); }
+
+/** "Bet 4.13" -> "bets 4.13" for the prompt line. */
+function verb(label: string): string {
+  const [w, ...rest] = label.split(' ');
+  const amt = rest.join(' ');
+  switch (w) {
+    case 'Check': return 'checks';
+    case 'Call': return 'calls';
+    case 'Fold': return 'folds';
+    case 'Bet': return `bets ${amt}`;
+    case 'Raise': return `raises to ${amt}`;
+    case 'All-in': return `goes all-in for ${amt}`;
+    default: return label.toLowerCase();
+  }
 }
 
 function tile(label: string, value: string) { return h('div', { class: 'tile' }, h('span', null, label), h('b', null, value)); }
