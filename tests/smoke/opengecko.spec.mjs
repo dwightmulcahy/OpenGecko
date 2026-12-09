@@ -81,3 +81,14 @@ test('preflop drill grades an answer', async ({ page }) => {
   await expect(page.locator('.verdict')).toBeVisible();
   await expect(page.locator('.stats')).toContainText('Hands');
 });
+
+test('history saves drills and replays them after a reload', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('.drill .act').first().click();
+  await expect(page.locator('.explain li').first()).not.toHaveClass(/muted/, { timeout: 30_000 });
+  await page.reload();
+  await page.getByRole('button', { name: 'History' }).click();
+  await expect(page.locator('.hand-item')).toHaveCount(1);
+  await expect(page.locator('.replay .poker-table')).toBeVisible();
+  await expect(page.locator('.replay .verdict')).toBeVisible();
+});
