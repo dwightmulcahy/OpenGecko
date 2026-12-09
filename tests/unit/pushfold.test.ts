@@ -66,7 +66,16 @@ describe('push/fold vs published results (docs/icm-validation.md)', () => {
   it('is close to HoldemResources for the BTN shove and SB call', () => {
     const icm = solvePushFold({ ...ten, mode: 'icm' });
     near(rangeShare(icm.strategy.sbCallVsBtn), 0.071);
-    near(rangeShare(icm.strategy.btnPush), 0.27, 0.04); // no overcalls in our model: a little tighter
+    near(rangeShare(icm.strategy.btnPush), 0.27, 0.03); // ~2 points tighter, see docs/icm-validation.md
+    near(rangeShare(icm.strategy.bbOvercall), 0.018, 0.012);
+  });
+  it('overcalls are rare under ICM and common in chip EV', () => {
+    const icm = solvePushFold({ ...ten, mode: 'icm' });
+    const chip = solvePushFold({ ...ten, mode: 'chip' });
+    expect(rangeShare(icm.strategy.bbOvercall)).toBeLessThan(0.05);
+    expect(rangeShare(chip.strategy.bbOvercall)).toBeGreaterThan(rangeShare(icm.strategy.bbOvercall) * 2);
+    const off = solvePushFold({ ...ten, mode: 'icm', overcalls: false });
+    expect(rangeShare(off.strategy.bbOvercall)).toBe(0);
   });
 });
 

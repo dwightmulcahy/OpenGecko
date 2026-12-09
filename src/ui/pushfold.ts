@@ -53,6 +53,13 @@ export function pfFrames(sc: PFScenario, heroCards: number[]): { frames: TableSt
     case 'bbCallVsBtn': shove('BTN', btn); snap('SB', 'BTN'); fold('SB'); snap('BB', 'SB'); break;
     case 'sbPush': fold('BTN'); snap('SB', 'BTN'); break;
     case 'bbCallVsSb': fold('BTN'); snap('SB', 'BTN'); shove('SB', sb); snap('BB', 'SB'); break;
+    case 'bbOvercall': {
+      shove('BTN', btn); snap('SB', 'BTN');
+      const call = Math.min(sb, btn);
+      seats.SB = { status: 'villain', stack: sb - call, bet: call, action: call >= sb ? `All-in ${call}` : `Call ${call}` };
+      snap('BB', 'SB');
+      break;
+    }
   }
   const final = { ...frames[frames.length - 1], toAct: hero, justActed: undefined };
   return { frames, final };
