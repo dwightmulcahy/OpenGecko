@@ -96,3 +96,20 @@ test('refuses cross-site posts and non-JSON bodies', async () => {
   r = await fetch(base + '/api/auth/request', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{}' });
   assert.equal(r.status, 415);
 });
+
+test('learning profiles are saved per player and kept apart', async () => {
+  const signIn = async (email, name) => {
+    await post('/api/auth/request', { email, name });
+    const r = await post('/api/auth/verify', { email, code: await codeFor(email) });
+    return r.headers.get('set-cookie').split(';')[0];
+  };
+  const a = await signIn('cara@example.com', 'Cara'), b = await signIn('dan@example.com', 'Dan');
+  const put = (cookie, profile) => fetch(base + '/api/learning', { method: 'PUT', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ profile }) });
+  const get = async (cookie) => (await (await fetch(base + '/api/learning', { headers: { cookie } })).json()).profile;
+  assert.equal(await get(a), null);
+  assert.equal((await put(a, { v: 1, createdAt: 1, decisions: [{ id: 'x1' }], archivedCount: 0, settings: {} })).status, 200);
+  assert.equal((await get(a)).decisions[0].id, 'x1');
+  assert.equal(await get(b), null, "another player's profile is not visible");
+  assert.equal((await put(b, { v: 2, decisions: [] })).status, 400);
+  assert.equal((await fetch(base + '/api/learning')).status, 401);
+});
