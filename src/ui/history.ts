@@ -14,6 +14,8 @@ export interface ReplayStep {
   grade: Grade;
   note: string;
   explain: string[];
+  /** Learning-engine decision recorded for this step (links from the Progress drill-down). */
+  decisionId?: string;
 }
 export interface HandRecord {
   id: string;

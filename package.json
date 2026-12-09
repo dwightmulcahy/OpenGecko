@@ -14,7 +14,7 @@
     "start": "node server.mjs",
     "typecheck": "tsc",
     "test": "vitest run",
-    "test:coverage": "vitest run --coverage tests/unit/learning",
+    "test:coverage": "COVERAGE=1 vitest run --coverage tests/unit/learning",
     "test:smoke": "playwright test",
     "bench": "tsx scripts/bench.ts",
     "test:server": "node --test tests/server/*.test.mjs"

@@ -28,6 +28,7 @@ import { detectLeaks } from '../learning/leaks';
 import { learningLog } from '../learning/log';
 import { CONCEPTS, CONCEPT_BY_ID } from '../learning/concepts';
 import { postflopEntries, preflopEntries, pushfoldEntries } from './catalog';
+import { progressView } from './progress';
 import { buildDecision, comboVsClass, configHash, familyKey, nutShare, postflopFamily, pushfoldFamily } from '../learning/capture';
 import type { ActionRecord, ReviewItem, ScenarioKind, TrainingMode } from '../learning/types';
 import { riskPremium } from '../learning/features';
@@ -37,7 +38,7 @@ import { PF_PRESETS, PF_SEATS, explainPushFold, pfFrames, pickClass, randomScena
 const GRADE_TEXT: Record<Grade, string> = { perfect: 'Perfect', good: 'Good', inaccuracy: 'Inaccuracy', mistake: 'Mistake' };
 const STREETS = ['Preflop', 'Flop', 'Turn', 'River'] as const;
 /** Training modes (issue #21): all use the one selector with different presets. */
-const MODES: [TrainingMode | 'history', string, string][] = [
+const MODES: [TrainingMode | 'history' | 'progress', string, string][] = [
   ['adaptive', 'Adaptive', 'Practice weighted toward your weak, new and due concepts'],
   ['weakness', 'Weaknesses', 'Mostly your lowest-mastery concepts'],
   ['review', 'Review mistakes', 'New hands testing the spots you missed'],
@@ -46,6 +47,7 @@ const MODES: [TrainingMode | 'history', string, string][] = [
   ['random', 'Random', 'Uniform random drills, no adaptivity'],
   ['assessment', 'Assessment', '30 spots you have never trained, feedback at the end'],
   ['history', 'History', 'Replay your past hands'],
+  ['progress', 'Progress', 'Mastery by concept, trends, reviews and unseen-spot results'],
 ];
 
 function gradeOf(freq: number, maxFreq: number, evLossPct: number | null): Grade {
@@ -93,7 +95,7 @@ export function trainerView(): HTMLElement {
   // Mode (how scenarios are chosen) and filters, remembered per browser
   const PREF_KEY = 'opengecko.trainer.v1';
   const prefs = (() => { try { return JSON.parse(localStorage.getItem(PREF_KEY) || '{}') as Record<string, string>; } catch { return {}; } })();
-  let mode: TrainingMode | 'history' = (MODES.some(([m]) => m === prefs.mode) ? prefs.mode : 'adaptive') as TrainingMode | 'history';
+  let mode: TrainingMode | 'history' | 'progress' = (MODES.some(([m]) => m === prefs.mode) ? prefs.mode : 'adaptive') as TrainingMode | 'history' | 'progress';
   let drill = (['any', 'preflop', 'postflop', 'pushfold'].includes(prefs.drill) ? prefs.drill : 'any') as 'any' | ScenarioKind;
   let format = (['any', 'cash', 'tournament'].includes(prefs.format) ? prefs.format : 'any') as 'any' | 'cash' | 'tournament';
   let focus = prefs.focus || 'post.pot_odds';
@@ -142,7 +144,7 @@ export function trainerView(): HTMLElement {
 
   function renderMode() {
     clear(modeSeg, ...MODES.map(([m, label, title]) => h('button', { class: mode === m ? 'on' : '', title, onclick: () => { mode = m; savePrefs(); renderMode(); next(); } }, label)));
-    const filters = mode !== 'history';
+    const filters = mode !== 'history' && mode !== 'progress';
     drillSel.style.display = formatSel.style.display = filters ? '' : 'none';
     conceptSel.style.display = mode === 'concept' ? '' : 'none';
     pfPresetSel.style.display = filters && drill === 'pushfold' ? '' : 'none';
@@ -150,7 +152,7 @@ export function trainerView(): HTMLElement {
     newSpotBtn.style.display = fullToggle.style.display = filters && drill === 'postflop' ? '' : 'none';
     clear(spotFilter, h('option', { value: '' }, 'All spots'), ...getCharts().map((s, i) => h('option', { value: String(i) }, s.name)));
   }
-  const next = () => (mode === 'history' ? showHistory() : mode === 'assessment' ? assessmentNext() : fullHand && drill === 'postflop' ? nextPostflop() : nextSelected());
+  const next = () => (mode === 'history' ? showHistory() : mode === 'progress' ? showProgress() : mode === 'assessment' ? assessmentNext() : fullHand && drill === 'postflop' ? nextPostflop() : nextSelected());
 
   // ------------------------------------------------------------ assessment (issue #23)
   /** The running assessment: 30 held-out, never-seen spots, stratified by concept importance. */
@@ -281,11 +283,22 @@ export function trainerView(): HTMLElement {
     ...(served ? { variation: served.kind, ...(served.of ? { variationOf: served.of } : {}) } : {}),
     ...(mode === 'assessment' && assess ? { source: 'assessment' as const, assessmentId: assess.id } : {}),
   });
-  const trainingMode = (): TrainingMode => (mode === 'history' ? 'random' : mode);
-  function showHistory() {
+  const trainingMode = (): TrainingMode => (mode === 'history' || mode === 'progress' ? 'random' : mode);
+  function showHistory(openDecisionId?: string) {
     hand = null;
     keyHandler = null;
-    clear(stage, historyView((f) => { keyHandler = f; }));
+    clear(stage, historyView((f) => { keyHandler = f; }, openDecisionId));
+  }
+  function showProgress() {
+    hand = null;
+    keyHandler = null;
+    clear(stage, progressView(getLearningProfile(), {
+      practise: (familyKey, concept) => {
+        if (getLearningProfile().schedule?.some((it) => it.familyKey === familyKey)) mode = 'review'; else { mode = 'concept'; focus = concept; }
+        savePrefs(); renderMode(); next();
+      },
+      replay: (id) => { mode = 'history'; renderMode(); showHistory(id); },
+    }));
   }
 
   // ------------------------------------------------------------ preflop
@@ -872,7 +885,7 @@ export function trainerView(): HTMLElement {
     const why = h('ul', { class: 'explain' }, h('li', { class: 'muted' }, 'Working out why…'));
     // Save the decision for replay; single drills are one-step hands, full hands collect steps.
     const step: ReplayStep | null = pendingQ && {
-      ...pendingQ, street: a.street, position: a.position, chosen: a.chosen, grade: a.grade, note: a.note, explain: [],
+      ...pendingQ, street: a.street, position: a.position, chosen: a.chosen, grade: a.grade, note: a.note, explain: [], decisionId: a.decisionId,
       options: a.options.map((o) => ({ label: o.label, color: o.color, freq: o.freq, ev: o.ev })),
     };
     const rec: HandRecord | null = !step ? null : hand ? hand.record

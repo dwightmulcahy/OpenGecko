@@ -5,10 +5,11 @@ import { clearHands, exportHands, filterHands, getHands, handHasMiss, importHand
 const GRADE_TEXT = { perfect: 'Perfect', good: 'Good', inaccuracy: 'Inaccuracy', mistake: 'Mistake' } as const;
 
 /** Trainer "History" mode: list saved hands, step through one on the table. */
-export function historyView(setKey: (f: ((e: KeyboardEvent) => void) | null) => void): HTMLElement {
+export function historyView(setKey: (f: ((e: KeyboardEvent) => void) | null) => void, openDecisionId?: string): HTMLElement {
   const filter: HandFilter = { missesOnly: false, street: '', position: '' };
-  let selected: HandRecord | null = null;
-  let step = 0;
+  // open the hand (and step) that holds a given learning-engine decision
+  let selected: HandRecord | null = openDecisionId ? getHands().find((hd) => hd.steps.some((st) => st.decisionId === openDecisionId)) ?? null : null;
+  let step = selected ? selected.steps.findIndex((st) => st.decisionId === openDecisionId) : 0;
   const list = h('div', { class: 'hand-list' });
   const viewer = h('div', { class: 'replay' });
   const count = h('span', { class: 'muted' });
