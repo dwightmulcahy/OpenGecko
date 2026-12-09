@@ -5,7 +5,7 @@ export const SEATS = ['UTG', 'HJ', 'CO', 'BTN', 'SB', 'BB'] as const;
 export type Seat = (typeof SEATS)[number];
 
 export interface SeatState {
-  status: 'hero' | 'villain' | 'folded' | 'waiting';
+  status: 'hero' | 'villain' | 'folded' | 'waiting' | 'empty';
   stack: number;          // bb behind
   bet?: number;           // chips in front this street (bb)
   action?: string;        // short label shown under the seat, e.g. "Raise 2.5"
@@ -101,6 +101,7 @@ export function renderTable(t: TableState): SVGSVGElement {
   }
   for (const seat of SEATS) {
     const s = t.seats[seat] ?? { status: 'waiting', stack: 100 };
+    if (s.status === 'empty') continue;
     const p = pos(seat);
     const g = el('g', { class: `tseat s-${s.status}${t.toAct === seat ? ' to-act' : ''}${t.justActed === seat ? ' just-acted' : ''}` });
     const w = 120, h = 52;

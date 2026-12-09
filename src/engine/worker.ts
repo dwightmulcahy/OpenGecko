@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 import { PostflopSolver, type SolverConfig } from './solver';
 import { computeEquity } from './equity';
+import { solvePushFold, type PFConfig } from './pushfold';
 import type { Range } from './range';
 
 export type WorkerRequest =
@@ -9,7 +10,8 @@ export type WorkerRequest =
   | { id: number; type: 'stop' }
   | { id: number; type: 'node'; path: number[] }
   | { id: number; type: 'actionEVs'; path: number[] }
-  | { id: number; type: 'equity'; ranges: Range[]; board: number[]; dead: number[]; samples?: number };
+  | { id: number; type: 'equity'; ranges: Range[]; board: number[]; dead: number[]; samples?: number }
+  | { id: number; type: 'pushfold'; config: PFConfig };
 
 export interface NodeView {
   kind: 'action' | 'chance' | 'fold' | 'showdown';
@@ -86,6 +88,10 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
       case 'actionEVs': {
         if (!solver) throw new Error('No solved tree');
         post({ id: req.id, result: solver.actionEVs(req.path) });
+        return;
+      }
+      case 'pushfold': {
+        post({ id: req.id, result: solvePushFold(req.config) });
         return;
       }
       case 'equity': {
