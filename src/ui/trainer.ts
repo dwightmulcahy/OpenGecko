@@ -17,13 +17,15 @@ import { newHandId, saveHand, type HandRecord, type ReplayStep } from './history
 import { historyView } from './replayView';
 import { PF_NODE_INFO, type PFNode, type PFResult } from '../engine/pushfold';
 import { GRADE_LABEL } from '../learning/grading';
+import { boardForTexture, generateValidated, holds, preflopScenario, preflopVariation, pushfoldClass, pushfoldParams, sampleKind } from '../learning/variation';
+import type { VariationKind } from '../learning/config';
 import { challengeLevel, conceptViews, historyOf, pick, reviewTargets, type CatalogEntry, type Pick } from '../learning/select';
 import { detectLeaks } from '../learning/leaks';
 import { learningLog } from '../learning/log';
 import { CONCEPTS } from '../learning/concepts';
 import { postflopEntries, preflopEntries, pushfoldEntries } from './catalog';
 import { buildDecision, comboVsClass, configHash, familyKey, nutShare, postflopFamily, pushfoldFamily } from '../learning/capture';
-import type { ActionRecord, ScenarioKind, TrainingMode } from '../learning/types';
+import type { ActionRecord, ReviewItem, ScenarioKind, TrainingMode } from '../learning/types';
 import { riskPremium } from '../learning/features';
 import { clearSchedule, combosOfClass, dueReviews, encountersOf, getLearningProfile, patchRecordedDecision, recordDecision, scheduledCount, selectionWeights, sessionId } from './learningStore';
 import { PF_PRESETS, PF_SEATS, explainPushFold, pfFrames, pickClass, randomScenario, scenarioForFamily } from './pushfold';
@@ -152,6 +154,7 @@ export function trainerView(): HTMLElement {
 
   /** Asks the selector what to practise next and hands it to the matching drill generator. */
   function nextSelected() {
+    served = null;
     const prof = getLearningProfile(), now = Date.now();
     const m = mode as TrainingMode;
     const leaks = detectLeaks(prof.decisions);
@@ -176,10 +179,35 @@ export function trainerView(): HTMLElement {
       if (mode === 'random' && drill === 'postflop') return nextPostflop(); // explicit postflop drills keep the spot picker
       return loadSpot('river');
     }
+    // a due river review on a trainer-made river: re-solve a new board (about 1 s) so the hand isn't a repeat
+    const fam = p.targetFamily?.split(':');
+    if (fam && fam[1] === 'river' && session.source === 'trainer' && session.config?.board.length === 5) {
+      const { kind, item } = variationKindFor(p);
+      if (kind !== 'exact') {
+        const board = kind === 'concept' ? null : boardForTexture(fam[4], 5, Math.random, session.config.board);
+        noteVariation(item, board || kind === 'concept' ? kind : 'fallback', board ? `new ${fam[4]} board` : kind === 'concept' ? 'new random board' : 'no board with that texture');
+        return loadSpot('river', board ? cardsToString(board) : undefined);
+      }
+      noteVariation(item, 'exact', 'same tree');
+    }
     return nextPostflop();
+  }
+  /** Variation served for the current review (stored on the decision). */
+  let served: { kind: VariationKind | 'fallback'; of?: string } | null = null;
+  /** Picks a variation kind for a due review item and remembers it for contrast pairing. */
+  function variationKindFor(pk: Pick): { kind: VariationKind; item: ReviewItem | undefined } {
+    const item = getLearningProfile().schedule?.find((it) => it.familyKey === pk.targetFamily && it.concept === pk.concept);
+    const kind = sampleKind(Math.random, { allowExact: mode === 'review' || item?.lastQuality === 0, lastKind: item?.lastVariation ?? null });
+    return { kind, item };
+  }
+  function noteVariation(item: ReviewItem | undefined, kind: VariationKind | 'fallback', evidence: string, of?: string) {
+    served = { kind, of };
+    if (item && kind !== 'fallback') item.lastVariation = kind;
+    learningLog.emit(kind === 'fallback' ? 'variation.fallback' : 'variation.served', { kind, family: item?.familyKey, evidence, of });
   }
   /** Selection metadata stored on the decision record. */
   const selection = () => (currentPick ? { concept: currentPick.concept, classId: currentPick.entry.id, bucket: currentPick.bucket, reason: currentPick.reason } : undefined);
+  const variationFields = () => (served ? { variation: served.kind, ...(served.of ? { variationOf: served.of } : {}) } : {});
   const trainingMode = (): TrainingMode => (mode === 'history' ? 'random' : mode);
   function showHistory() {
     hand = null;
@@ -197,9 +225,17 @@ export function trainerView(): HTMLElement {
     const due = !!target && target[1] === spotId;
     let spot: ChartSpot = charts.find((s) => s.id === spotId) ?? charts[Math.floor(Math.random() * charts.length)];
     let combo = -1;
+    served = null;
     const classCombos = due ? combosOfClass(target![2]) : [];
-    if (classCombos.length) combo = classCombos[Math.floor(Math.random() * classCombos.length)];
-    else {
+    if (classCombos.length) {
+      // a due review: serve a solver-checked variation (near / concept / contrast / exact) of the missed family
+      combo = classCombos[Math.floor(Math.random() * classCombos.length)];
+      const { kind, item } = variationKindFor(pk!);
+      const orig = preflopScenario(spot, combo);
+      const r = preflopVariation(orig, kind, pk!.concept, charts, Math.random);
+      if (r?.value) { spot = charts.find((s) => s.id === r.value.spotId)!; combo = r.value.combo; noteVariation(item, kind, r.evidence, orig.key); }
+      else noteVariation(item, 'fallback', r ? r.rejected.join('; ') : 'unknown spot', orig.key);
+    } else {
       const res0 = resolveSpot(spot);
       const playable = new Float32Array(NUM_COMBOS).map((_, k) => (res0.fold[k] < 0.999 ? 1 : 0));
       // honour the selector's no-repeat lists (exact combo within 50, same hand class within 8)
@@ -220,7 +256,7 @@ export function trainerView(): HTMLElement {
       const cls = className(r, c), fam = [spot.id, cls];
       const clsIdx = new Int16Array(NUM_COMBOS).map((_, k) => { const [a, b] = classOfCombo(k); return a * 13 + b; });
       const d = capture(() => ({
-        kind: 'preflop', sessionId, mode: trainingMode(), selection: selection(), key: `${spot.id}:${combo}`, family: fam, actions: actionsOf(options), chosen: i,
+        kind: 'preflop', sessionId, mode: trainingMode(), selection: selection(), ...variationFields(), key: `${spot.id}:${combo}`, family: fam, actions: actionsOf(options), chosen: i,
         spot: { street: 'preflop', heroPos: spot.hero, villainPos: spot.villain ?? null, players: spot.villain ? 2 : 6, effStackBb: 100,
           potBb: spot.villain ? 1.5 + open : 1.5, facingBb: spot.villain ? open - (spot.hero === 'BB' ? 1 : spot.hero === 'SB' ? 0.5 : 0) : 0,
           line: spot.villain ? [`${spot.villain} Raise ${open}`] : [], heroCards, handClass: cls, spotId: spot.id, spotGroup: spot.group,
@@ -271,6 +307,15 @@ export function trainerView(): HTMLElement {
     const [, presetId, nodeId] = pk ? pk.entry.id.split(':') : [];
     let sc = (pk?.targetFamily && scenarioForFamily(pk.targetFamily)) || randomScenario(presetId ?? pfPresetSel.value);
     if (pk && !pk.targetFamily && nodeId) sc = { ...sc, node: nodeId as PFNode };
+    served = null;
+    let pfVar: { kind: VariationKind; item: ReviewItem | undefined } | null = null;
+    if (pk?.targetFamily) {
+      pfVar = variationKindFor(pk);
+      if (pfVar.kind === 'concept') { // same node, the hero's stack in another band
+        const heroSeat = PF_NODE_INFO[sc.node].hero;
+        sc = { ...sc, stacks: pushfoldParams({ presetId: sc.preset.id, node: sc.node, stacks: sc.stacks, heroSeat }, 'concept', Math.random).stacks };
+      }
+    }
     const cfg = { stacks: sc.stacks, payouts: sc.preset.payouts };
     let icmR: PFResult, chipR: PFResult;
     try {
@@ -280,7 +325,20 @@ export function trainerView(): HTMLElement {
       ]);
     } catch (e) { clear(stage, h('p', { class: 'err' }, (e as Error).message)); return; }
     const info = PF_NODE_INFO[sc.node], heroSeat = PF_SEATS[info.hero];
-    const ci = pickClass(icmR.strategy[sc.node], chipR.strategy[sc.node]);
+    // deal a class that still tests the picked concept (e.g. ICM and chip EV disagree for icm.risk_premium)
+    let ci = pickClass(icmR.strategy[sc.node], chipR.strategy[sc.node]);
+    if (pk) {
+      const g = generateValidated((t) => (t === 0 ? ci : pickClass(icmR.strategy[sc.node], chipR.strategy[sc.node])),
+        (k) => holds(pk.concept, { kind: 'pushfold', actions: [], icm: { icmFreq: icmR.strategy[sc.node][k], chipFreq: chipR.strategy[sc.node][k] } }));
+      if (g.value !== null) ci = g.value;
+      if (pfVar) {
+        if (pfVar.kind === 'contrast') { // flip the action of the class first dealt
+          const flip = pushfoldClass(icmR.strategy[sc.node], ci, icmR.strategy[sc.node][ci] >= 0.5 ? 'act' : 'fold', 'contrast', Math.random);
+          if (flip !== null) ci = flip;
+          noteVariation(pfVar.item, flip !== null ? 'contrast' : 'fallback', flip !== null ? 'neighbouring class with the other action' : 'no neighbouring class flips the action');
+        } else noteVariation(pfVar.item, g.value !== null ? pfVar.kind : 'fallback', g.value !== null ? g.evidence : g.rejected.join('; '));
+      }
+    }
     const combos = CLASS_COMBOS[ci], combo = combos[Math.floor(Math.random() * combos.length)];
     const heroCards = comboCards(combo);
     const [r, c] = [Math.floor(ci / 13), ci % 13];
@@ -296,7 +354,7 @@ export function trainerView(): HTMLElement {
       // 0.2% of the pool ≈ "good", 1% ≈ "inaccuracy" (scaled onto the shared grading thresholds)
       const eff = Math.min(...sc.stacks), fam = pushfoldFamily(sc.preset.id, sc.node, sc.stacks[info.hero]);
       const d = capture(() => ({
-        kind: 'pushfold', sessionId, mode: trainingMode(), selection: selection(), key: `${sc.preset.id}:${sc.node}:${sc.stacks.join('-')}:${name}`, family: fam, actions: actionsOf(options), chosen: i,
+        kind: 'pushfold', sessionId, mode: trainingMode(), selection: selection(), ...variationFields(), key: `${sc.preset.id}:${sc.node}:${sc.stacks.join('-')}:${name}`, family: fam, actions: actionsOf(options), chosen: i,
         spot: { street: 'preflop', heroPos: heroSeat, players: 3, effStackBb: eff, potBb: 1.5, heroCards, handClass: name, spotGroup: sc.preset.id,
           icm: { payouts: [...sc.preset.payouts], stacks: [...sc.stacks], node: sc.node, chipFreq: chipR.strategy[sc.node][ci], icmFreq: pushFreq,
             riskPremium: CALL_PAIRS[sc.node] ? riskPremium(sc.stacks, sc.preset.payouts, ...CALL_PAIRS[sc.node]!) : null } },
@@ -387,7 +445,7 @@ export function trainerView(): HTMLElement {
       if (pk && (pk.avoidKeys.includes(`${treeKey()}:${path.join('.')}:${hero}:${v.hands[hero][hi]}`) || pk.avoidFamilies.includes(fam))) continue;
       if (dueFams.has(fam)) return presentDecision(v, path, line, hero, hi, mode === 'review');
       const facingBet = v.invested[1 - hero] > v.invested[hero];
-      const fits = !pk || (st === wantStreet && (wantFacing === 'facing') === facingBet);
+      const fits = !pk || (st === wantStreet && (wantFacing === 'facing') === facingBet && nodeHolds(pk.concept, v, hero, hi, facingBet));
       fallback ??= [v, path, line, hero, hi, mode === 'review'];
       if (fits) classMatch ??= [v, path, line, hero, hi, mode === 'review'];
       if ((classMatch && !dueFams.size) || ++found >= 12) break;
@@ -397,6 +455,20 @@ export function trainerView(): HTMLElement {
   }
 
   /** One graded decision. In full-hand mode `full.onDone` continues the hand with the chosen action. */
+  /** Concept predicate on a solved node for the hero's hand (blockers, overcall, SPR guard …). */
+  function nodeHolds(concept: string, v: NodeView, hero: number, hi: number, facing: boolean) {
+    const n = v.hands[hero].length;
+    const strat = v.actions.map((_, ai) => v.strategy!.subarray(ai * n, (ai + 1) * n));
+    const clsOf = v.hands[hero].map((kk) => { const [a, b] = classOfCombo(kk); return a * 13 + b; });
+    const cfg = session.config!;
+    const stack = cfg.effectiveStack - Math.max(v.invested[0], v.invested[1]) + cfg.startingPot / 2;
+    return holds(concept, {
+      kind: 'postflop', facing, spr: v.pot > 0 ? stack / v.pot : null,
+      actions: v.actions.map((a, ai) => ({ kind: a.kind, freq: strat[ai][hi] })),
+      comboVsClass: comboVsClass(strat, v.reach[hero], clsOf, hi),
+    }).ok;
+  }
+
   async function presentDecision(v: NodeView, path: number[], line: string[], hero: number, hi: number, review: boolean,
     full?: { onDone: (chosen: number) => void }) {
     const n = v.hands[hero].length, k = v.hands[hero][hi], heroCards = comboCards(k);
@@ -418,7 +490,7 @@ export function trainerView(): HTMLElement {
       const heroClass = (() => { const [a, b] = classOfCombo(k); return className(a, b); })();
       const clsOf = v.hands[hero].map((kk) => { const [a, b] = classOfCombo(kk); return a * 13 + b; });
       const d = capture(() => ({
-        kind: 'postflop', sessionId, mode: trainingMode(), selection: selection(), key: `${treeKey()}:${path.join('.')}:${hero}:${k}`, family: fam, actions: actionsOf(options), chosen: i,
+        kind: 'postflop', sessionId, mode: trainingMode(), selection: selection(), ...variationFields(), key: `${treeKey()}:${path.join('.')}:${hero}:${k}`, family: fam, actions: actionsOf(options), chosen: i,
         normPot: v.pot,
         spot: { heroPos: posH, villainPos: seatOf(1 - hero), effStackBb: cfg.effectiveStack, potBb: v.pot, spr: spr, board: [...v.board], line: [...line],
           facingBb: facing, heroCards, handClass: heroClass, spotGroup: potType,
@@ -593,10 +665,10 @@ export function trainerView(): HTMLElement {
     return h('div', null, h('h4', null, 'Your whole range here'), h('div', { class: 'grid-wrap small' }, g.el));
   }
 
-  async function loadSpot(which: 'river' | number) {
+  async function loadSpot(which: 'river' | number, riverBoard?: string) {
     const preset = SPOT_PRESETS()[which === 'river' ? 0 : which];
-    let board = preset.board;
-    if (which === 'river') {
+    let board = riverBoard ?? preset.board;
+    if (which === 'river' && !riverBoard) {
       const deck = [...Array(52).keys()];
       for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; }
       board = cardsToString(deck.slice(0, 5));

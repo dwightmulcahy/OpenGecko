@@ -13,6 +13,19 @@ export interface LearningConfig {
   mastery: MasteryConfig;
   schedule: ScheduleConfig;
   selection: SelectionConfig;
+  variation: VariationConfig;
+}
+
+export type VariationKind = 'exact' | 'near' | 'concept' | 'contrast';
+
+/** Scenario variations (issue #22). */
+export interface VariationConfig {
+  /** Shares of review picks by variation kind. */
+  shares: Record<VariationKind, number>;
+  /** Generation attempts before falling back to a pool scenario. */
+  maxTries: number;
+  /** Postflop scenarios with SPR below this are rejected. */
+  minSpr: number;
 }
 
 export type Bucket = 'weak' | 'partial' | 'new' | 'mastered' | 'challenge';
@@ -164,11 +177,12 @@ export const DEFAULTS: LearningConfig = {
     temperature: 0.35, maxConceptShare: 0.25, window: 20, maxRun: 2, noRepeatKey: 50, noRepeatFamily: 8, starveAfter: 40,
     coverageBonus: 0.1, mixCorrection: 10, recent: 20, weakMastery: 40, masteredAbove: 80, newConfidence: 0.4, adaptRate: 0.3,
   },
+  variation: { shares: { exact: 0.1, near: 0.4, concept: 0.35, contrast: 0.15 }, maxTries: 8, minSpr: 0.5 },
 };
 
 /** Fills gaps from DEFAULTS and clamps numbers to sane ranges. */
-export type LearningConfigInput = Partial<Omit<LearningConfig, 'tagger' | 'grading' | 'leaks' | 'mastery' | 'schedule' | 'selection'>> & {
-  tagger?: Partial<TaggerConfig>; grading?: Partial<GradingConfig>; leaks?: Partial<LeakConfig>; mastery?: Partial<MasteryConfig>; schedule?: Partial<ScheduleConfig>; selection?: Partial<SelectionConfig>;
+export type LearningConfigInput = Partial<Omit<LearningConfig, 'tagger' | 'grading' | 'leaks' | 'mastery' | 'schedule' | 'selection' | 'variation'>> & {
+  tagger?: Partial<TaggerConfig>; grading?: Partial<GradingConfig>; leaks?: Partial<LeakConfig>; mastery?: Partial<MasteryConfig>; schedule?: Partial<ScheduleConfig>; selection?: Partial<SelectionConfig>; variation?: Partial<VariationConfig>;
 };
 
 export function resolveConfig(partial: LearningConfigInput = {}): LearningConfig {
@@ -177,6 +191,7 @@ export function resolveConfig(partial: LearningConfigInput = {}): LearningConfig
     mastery: { ...DEFAULTS.mastery, ...partial.mastery },
     schedule: { ...DEFAULTS.schedule, ...partial.schedule },
     selection: { ...DEFAULTS.selection, ...partial.selection },
+    variation: { ...DEFAULTS.variation, ...partial.variation },
   };
   const clamp = (x: unknown, lo: number, hi: number, d: number) => (typeof x === 'number' && Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d);
   c.maxDecisions = Math.round(clamp(c.maxDecisions, 100, 10_000, DEFAULTS.maxDecisions));
