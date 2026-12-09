@@ -153,7 +153,7 @@ export function monteCarloEquity(ranges: Range[], board: number[], dead: number[
   };
 }
 
-export function computeEquity(ranges: Range[], board: number[], dead: number[] = []): EquityResult {
+export function computeEquity(ranges: Range[], board: number[], dead: number[] = [], samples = 200_000): EquityResult {
   if (ranges.length === 2 && board.length >= 3) return exactEquity2(ranges[0], ranges[1], board, dead);
-  return monteCarloEquity(ranges, board, dead);
+  return monteCarloEquity(ranges, board, dead, samples);
 }

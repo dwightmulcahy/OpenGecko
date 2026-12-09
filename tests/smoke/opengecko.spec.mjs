@@ -26,6 +26,16 @@ test('postflop drill solves a random river and deals a hand', async ({ page }) =
   await expect(page.locator('.trainer .poker-table .tcard')).toHaveCount(7, { timeout: 60_000 });
   await page.locator('.drill .act').first().click();
   await expect(page.locator('.verdict')).toBeVisible();
+  await expect(page.locator('.explain li').first()).toContainText('You hold', { timeout: 30_000 });
+  await expect(page.locator('.stats')).toContainText('Rating');
+
+  // Full hand: keep acting until the hand ends
+  await page.getByLabel('Play full hands').check();
+  for (let i = 0; i < 12 && !(await page.getByText('Hand complete').count()); i++) {
+    await page.locator('.drill .act').last().click();
+    await page.locator('.q-result button.primary').click();
+  }
+  await expect(page.getByText('Hand complete')).toBeVisible();
 });
 
 test('ranges tab shows a 13x13 chart', async ({ page }) => {
