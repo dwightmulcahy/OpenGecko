@@ -311,3 +311,4 @@ dialog.about .about-actions button.primary { color: var(--accent-ink); }
 .trainer .warn { color: #fbbf24; font-size: 13px; }
 .assess-summary h3 { margin-top: 0; }
 .trainer .unseen .acc-row { grid-template-columns: 80px 1fr auto; }
+.learn-feedback .pattern { margin-top: 8px; padding: 8px 10px; border-left: 3px solid #fbbf24; background: rgba(251,191,36,.08); font-size: 13px; }

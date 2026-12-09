@@ -49,11 +49,21 @@ export interface Leak {
   message: string;
 }
 
-/** Bucket key used for frequency comparisons: the primary concept within one decision family. */
-export const leakBucket = (d: DecisionRecord) => {
-  const primary = d.concepts.find((t) => t.primary)?.id;
-  return primary ? `${primary}|${d.scenario.familyKey}` : null;
-};
+/**
+ * Bucket key for frequency comparisons: the decision family. It must not depend on the player's
+ * choice (tags do, e.g. overcall vs overfold), or the test would compare self-selected samples.
+ * Untagged decisions are left out.
+ */
+export const leakBucket = (d: DecisionRecord) => (d.concepts.length ? d.scenario.familyKey : null);
+
+/** The concept a bucket is about: the most common primary tag among its decisions. */
+export function bucketConcept(ds: DecisionRecord[]): string {
+  const counts = new Map<string, number>();
+  for (const d of ds) { const c = d.concepts.find((t) => t.primary)?.id; if (c) counts.set(c, (counts.get(c) ?? 0) + 1); }
+  let best = '', n = -1;
+  for (const [c, k] of [...counts].sort()) if (k > n) { best = c; n = k; }
+  return best;
+}
 
 /** Tests one bucket of comparable decisions. Returns the significant leaks (possibly none). */
 export function testBucket(ds: DecisionRecord[], cfg: LeakConfig = DEFAULTS.leaks): Leak[] {
@@ -71,7 +81,7 @@ export function testBucket(ds: DecisionRecord[], cfg: LeakConfig = DEFAULTS.leak
     return { g, present, taken, solverRate, p: present ? binomialTwoSided(taken, n, solverRate) : 1 };
   }).filter((x) => x.present);
   const rejected = holm(stats.map((x) => x.p), cfg.alpha);
-  const [concept, familyKey] = (leakBucket(ds[0]) ?? '|').split('|');
+  const concept = bucketConcept(ds), familyKey = ds[0].scenario.familyKey;
   return stats.flatMap((x, i) => {
     const playerRate = x.taken / n;
     if (!rejected[i] || Math.abs(playerRate - x.solverRate) < cfg.minGap) return [];
@@ -82,7 +92,7 @@ export function testBucket(ds: DecisionRecord[], cfg: LeakConfig = DEFAULTS.leak
   });
 }
 
-/** Finds frequency leaks across all scorable decisions, grouped by (primary concept, family). */
+/** Finds frequency leaks across all scorable decisions, grouped by decision family. */
 export function detectLeaks(decisions: DecisionRecord[], cfg: LeakConfig = DEFAULTS.leaks): Leak[] {
   const buckets = new Map<string, DecisionRecord[]>();
   for (const d of decisions) {

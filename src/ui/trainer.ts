@@ -17,6 +17,8 @@ import { newHandId, saveHand, type HandRecord, type ReplayStep } from './history
 import { historyView } from './replayView';
 import { PF_NODE_INFO, type PFNode, type PFResult } from '../engine/pushfold';
 import { GRADE_LABEL } from '../learning/grading';
+import { buildFeedback, type DetailLevel, type StackFlipInput } from '../learning/feedback';
+import { detectPatterns, nextPattern } from '../learning/patterns';
 import { allowedFor, assessmentDue, assessmentResults, isHeldOut, pickFamily, planAssessment, seenFamilies, trainingVsUnseen, transferGaps } from '../learning/assessment';
 import { stackBand } from '../learning/features';
 import { boardForTexture, generateValidated, holds, preflopScenario, preflopVariation, pushfoldClass, pushfoldParams, sampleKind } from '../learning/variation';
@@ -71,6 +73,10 @@ interface ResultArgs {
   grade: Grade; options: Option[]; chosen: number; note: string;
   /** Six-level grade label from the learning engine; falls back to the four-level text. */
   label?: string;
+  /** Learning-engine decision this result belongs to (data-backed feedback and patterns). */
+  decisionId?: string;
+  /** Re-solved alternatives for "what would change it" (push/fold stack depths). */
+  stackAlternatives?: Promise<StackFlipInput[]>;
   explain: Promise<string[]>; extra?: HTMLElement | null; review: boolean;
   next: { label: string; run: () => void };
   street: string; position: string;
@@ -91,7 +97,8 @@ export function trainerView(): HTMLElement {
   let drill = (['any', 'preflop', 'postflop', 'pushfold'].includes(prefs.drill) ? prefs.drill : 'any') as 'any' | ScenarioKind;
   let format = (['any', 'cash', 'tournament'].includes(prefs.format) ? prefs.format : 'any') as 'any' | 'cash' | 'tournament';
   let focus = prefs.focus || 'post.pot_odds';
-  const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify({ mode, drill, format, focus })); } catch { /* ignore */ } };
+  let feedbackLevel = (['short', 'standard', 'full'].includes(prefs.feedback) ? prefs.feedback : 'standard') as DetailLevel;
+  const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify({ mode, drill, format, focus, feedback: feedbackLevel })); } catch { /* ignore */ } };
   /** The selector's current pick; drill generators aim at it. */
   let currentPick: Pick | null = null;
   let pendingQ: { title: string; scenario: string; table: TableState } | null = null;
@@ -129,6 +136,9 @@ export function trainerView(): HTMLElement {
     ...([['any', 'Any format'], ['cash', 'Cash'], ['tournament', 'Tournament']] as const).map(([v, l]) => h('option', { value: v, selected: format === v }, l)));
   const conceptSel = h('select', { 'aria-label': 'Concept', onchange: (e: Event) => { focus = (e.target as HTMLSelectElement).value; savePrefs(); next(); } },
     ...CONCEPTS.filter((c) => c.id !== 'pf.4bet').map((c) => h('option', { value: c.id, selected: focus === c.id }, c.name)));
+
+  const feedbackSel = h('select', { 'aria-label': 'Feedback detail', title: 'How much feedback to show after each answer', onchange: (e: Event) => { feedbackLevel = (e.target as HTMLSelectElement).value as DetailLevel; savePrefs(); } },
+    ...([['short', 'Feedback: short'], ['standard', 'Feedback: standard'], ['full', 'Feedback: full']] as const).map(([v, l]) => h('option', { value: v, selected: feedbackLevel === v }, l)));
 
   function renderMode() {
     clear(modeSeg, ...MODES.map(([m, label, title]) => h('button', { class: mode === m ? 'on' : '', title, onclick: () => { mode = m; savePrefs(); renderMode(); next(); } }, label)));
@@ -360,7 +370,7 @@ export function trainerView(): HTMLElement {
         }
         return explainPreflop(className(r, c), spot.hero, spot.villain, options, share, eq);
       })();
-      showResult({ grade, label: d?.grade ? GRADE_LABEL[d.grade] : undefined, options, chosen: i, note: `${className(r, c)} in ${spot.name}`, explain, review: due, street: 'Preflop', position: spot.hero,
+      showResult({ grade, label: d?.grade ? GRADE_LABEL[d.grade] : undefined, decisionId: d?.id, options, chosen: i, note: `${className(r, c)} in ${spot.name}`, explain, review: due, street: 'Preflop', position: spot.hero,
         extra: h('div', null, h('h4', null, 'Whole range'), h('div', { class: 'grid-wrap small' }, g.el)),
         next: { label: 'Next hand', run: next } });
     };
@@ -461,8 +471,18 @@ export function trainerView(): HTMLElement {
         }
         return explainPushFold(sc, name, icmR, chipR, ci, eq);
       })();
-      showResult({ grade, label: d?.grade ? GRADE_LABEL[d.grade] : undefined, options, chosen: i, review: false, explain, street: 'Preflop', position: heroSeat,
+      showResult({ grade, label: d?.grade ? GRADE_LABEL[d.grade] : undefined, decisionId: d?.id, options, chosen: i, review: false, explain, street: 'Preflop', position: heroSeat,
         note: `Prize-pool equity lost: ${fmt(lossPool, 2)}% of the pool`, evLabel: 'Equity (% of pool)',
+        stackAlternatives: (async () => {
+          // re-solve with the hero's stack shallower / deeper to see whether the answer flips
+          const seat = info.hero, alts = [sc.stacks[seat] - 5, sc.stacks[seat] + 6].filter((x) => x >= 5 && x <= 25);
+          const out: StackFlipInput[] = [];
+          for (const st of alts) {
+            const stacks = [...sc.stacks] as [number, number, number]; stacks[seat] = st;
+            try { const r = await equityClient.request<PFResult>({ type: 'pushfold', config: { stacks, payouts: sc.preset.payouts, mode: 'icm' } }); out.push({ stack: st, freq: r.strategy[sc.node][ci] }); } catch { /* skip */ }
+          }
+          return out;
+        })(),
         extra: compareGrids(icmR.strategy[sc.node], chipR.strategy[sc.node], ci, info.act),
         next: { label: 'Next hand', run: next } });
     };
@@ -613,7 +633,7 @@ export function trainerView(): HTMLElement {
         return explainPostflop({ heroCards, board: v.board, villain: seatOf(1 - hero), options, chosen: i, equity, facing, pot: v.pot,
           rangeFreqs: tot ? v.actions.map((a, ai) => ({ label: a.label, freq: freqs[ai] / tot })) : undefined });
       })();
-      showResult({ grade, label: d?.grade ? GRADE_LABEL[d.grade] : undefined, options, chosen: i, review, explain, street, position: seatOf(hero),
+      showResult({ grade, label: d?.grade ? GRADE_LABEL[d.grade] : undefined, decisionId: d?.id, options, chosen: i, review, explain, street, position: seatOf(hero),
         note: `EV loss: ${fmt(loss, 2)} bb (${fmt(lossPct, 2)}% of pot)`,
         extra: rangeGrid(v, hero, k),
         next: full ? { label: 'Continue hand', run: () => full.onDone(i) } : { label: 'Next hand', run: next } });
@@ -858,9 +878,11 @@ export function trainerView(): HTMLElement {
     const rec: HandRecord | null = !step ? null : hand ? hand.record
       : { id: newHandId(), t: Date.now(), kind: a.street === 'Preflop' ? 'preflop' : 'postflop', title: step.title, steps: [] };
     if (step && rec) { rec.steps.push(step); if (!hand) saveHand(rec); }
-    a.explain.then((lines) => {
+    const learn = h('div', { class: 'learn-feedback' });
+    a.explain.then(async (lines) => {
       clear(why, ...lines.map((l) => h('li', null, l)));
       if (step && rec) { step.explain = lines; if (!hand || rec.end) saveHand(rec); }
+      if (a.decisionId) await renderLearningFeedback(learn, a.decisionId, a.stackAlternatives);
     }, () => clear(why));
     clear(res,
       h('div', { class: 'verdict-row' }, h('div', { class: `verdict v-${a.grade}` }, a.label ?? GRADE_TEXT[a.grade]),
@@ -871,7 +893,7 @@ export function trainerView(): HTMLElement {
           h('table', { class: 'combo-table' }, h('tr', null, h('th', null, 'Action'), h('th', null, 'GTO freq'), hasEV ? h('th', null, a.evLabel ?? 'EV (bb)') : null),
             ...a.options.map((o, i) => h('tr', { class: i === a.chosen ? 'chosen' : '' }, h('td', null, h('i', { class: 'dot', style: `background:${o.color}` }), o.label),
               h('td', null, pct(o.freq, 0)), hasEV ? h('td', null, fmt(o.ev, 2)) : null))),
-          h('h4', null, 'Why'), why),
+          h('h4', null, 'Why'), why, learn),
         a.extra ?? null),
       h('button', { class: 'primary', onclick: a.next.run }, `${a.next.label} ⏎`));
     keyHandler = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); a.next.run(); } };
@@ -918,6 +940,31 @@ export function trainerView(): HTMLElement {
       s.length ? h('button', { class: 'ghost sm', onclick: () => { clearStats(); resetRating(); clearSchedule(); renderStats(); } }, 'Reset progress') : null);
   }
 
+  /** Data-backed feedback (concept evidence, what would change it) and at most one recurring pattern. */
+  async function renderLearningFeedback(el: HTMLElement, id: string, stackAlts?: Promise<StackFlipInput[]>) {
+    const prof = getLearningProfile();
+    const d = prof.decisions.find((x) => x.id === id);
+    if (!d || !d.grade || d.grade === 'unscorable') return;
+    const fb = buildFeedback(d, { stackAlternatives: stackAlts ? await stackAlts.catch(() => []) : [] });
+    const level = feedbackLevel;
+    const parts: Node[] = [];
+    if (level !== 'short' || fb.why.length) parts.push(h('h4', null, 'Concepts'), h('ul', { class: 'explain' }, ...(level === 'short' ? fb.why.slice(0, 1) : fb.why).map((l) => h('li', null, l))));
+    if (level !== 'short' && fb.flips.length) parts.push(h('h4', null, 'What would change it'), h('ul', { class: 'explain' }, ...fb.flips.map((l) => h('li', null, l))));
+    if (level === 'full') parts.push(h('p', { class: 'muted' }, fb.mix));
+    // recurring patterns: after the answer only, at most once per 20 decisions per pattern
+    const settings = prof.settings as { patternsShown?: Record<string, number> };
+    const count = prof.decisions.filter((x) => x.source === 'training').length;
+    const pat = nextPattern(detectPatterns(prof.decisions), d, settings.patternsShown ?? {}, count);
+    if (pat) {
+      settings.patternsShown = { ...settings.patternsShown, [pat.id]: count };
+      learningLog.emit('pattern.shown', { id: pat.id, kind: pat.kind });
+      const hasItem = prof.schedule?.some((it) => it.familyKey === pat.familyKey);
+      parts.push(h('div', { class: 'pattern' }, h('b', null, 'Pattern: '), pat.message, ' ',
+        h('button', { class: 'ghost sm', onclick: () => { if (hasItem) mode = 'review'; else { mode = 'concept'; focus = pat.concept; } savePrefs(); renderMode(); next(); } }, 'Practise this')));
+    }
+    clear(el, ...parts);
+  }
+
   /** Training vs unseen-spot performance, and the assessment offer. */
   function unseenSection() {
     const all = getLearningProfile().decisions;
@@ -944,7 +991,7 @@ export function trainerView(): HTMLElement {
   renderMode(); next(); renderStats();
   return h('section', { class: 'view trainer' },
     h('div', { class: 'panel' }, h('div', { class: 'row wrap' }, modeSeg, h('span', { class: 'spacer' }), animToggle),
-      h('div', { class: 'row wrap filters' }, drillSel, formatSel, conceptSel, spotFilter, pfPresetSel, newSpotBtn, fullToggle), stage),
+      h('div', { class: 'row wrap filters' }, drillSel, formatSel, conceptSel, feedbackSel, spotFilter, pfPresetSel, newSpotBtn, fullToggle), stage),
     statsEl);
 }
 
