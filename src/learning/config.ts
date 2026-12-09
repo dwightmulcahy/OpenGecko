@@ -10,6 +10,32 @@ export interface LearningConfig {
   tagger: TaggerConfig;
   grading: GradingConfig;
   leaks: LeakConfig;
+  mastery: MasteryConfig;
+}
+
+/** Concept mastery (issue #19). */
+export interface MasteryConfig {
+  priorAlpha: number;
+  priorBeta: number;
+  /** Recency half-life in days. */
+  halfLifeDays: number;
+  /** Loss at which a decision's quality reaches 0. */
+  zeroQualityLoss: number;
+  /** Extra weight on critical errors. */
+  criticalWeight: number;
+  /** Distinct families needed for full variety. */
+  varietyFamilies: number;
+  /** Gap (days) after which an exposure counts as a retention review (0.75 = next-day sessions count). */
+  retentionGapDays: number;
+  retentionPrior: number;
+  retentionReviewsFor90: number;
+  transferWeight: number;
+  leakPenalty: number;
+  /** Pull toward the prior per `decayPeriodDays` without practice. */
+  decayPerPeriod: number;
+  decayPeriodDays: number;
+  /** n_eff scale in confidence = 1 − 1/sqrt(1 + n_eff/k). */
+  confidenceK: number;
 }
 
 /** Grading thresholds (issue #18). Losses are normalised (share of pot / average stack). */
@@ -75,16 +101,22 @@ export const DEFAULTS: LearningConfig = {
     precision: 1e-4, chartLossScale: 0.015, nutEquity: 0.99, deadEquity: 0.001,
   },
   leaks: { minSamples: 12, minGap: 0.15, alpha: 0.05 },
+  mastery: {
+    priorAlpha: 2, priorBeta: 2, halfLifeDays: 60, zeroQualityLoss: 0.12, criticalWeight: 1.5, varietyFamilies: 6,
+    retentionGapDays: 0.75, retentionPrior: 5, retentionReviewsFor90: 3, transferWeight: 0.25, leakPenalty: 10,
+    decayPerPeriod: 0.1, decayPeriodDays: 30, confidenceK: 8,
+  },
 };
 
 /** Fills gaps from DEFAULTS and clamps numbers to sane ranges. */
-export type LearningConfigInput = Partial<Omit<LearningConfig, 'tagger' | 'grading' | 'leaks'>> & {
-  tagger?: Partial<TaggerConfig>; grading?: Partial<GradingConfig>; leaks?: Partial<LeakConfig>;
+export type LearningConfigInput = Partial<Omit<LearningConfig, 'tagger' | 'grading' | 'leaks' | 'mastery'>> & {
+  tagger?: Partial<TaggerConfig>; grading?: Partial<GradingConfig>; leaks?: Partial<LeakConfig>; mastery?: Partial<MasteryConfig>;
 };
 
 export function resolveConfig(partial: LearningConfigInput = {}): LearningConfig {
   const c = {
     ...DEFAULTS, ...partial, tagger: { ...DEFAULTS.tagger, ...partial.tagger }, grading: { ...DEFAULTS.grading, ...partial.grading }, leaks: { ...DEFAULTS.leaks, ...partial.leaks },
+    mastery: { ...DEFAULTS.mastery, ...partial.mastery },
   };
   const clamp = (x: unknown, lo: number, hi: number, d: number) => (typeof x === 'number' && Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d);
   c.maxDecisions = Math.round(clamp(c.maxDecisions, 100, 10_000, DEFAULTS.maxDecisions));

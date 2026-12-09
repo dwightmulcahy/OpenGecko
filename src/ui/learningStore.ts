@@ -4,6 +4,8 @@ import { appendDecision, loadProfile, patchDecision, priorEncounters, serializeP
 import { learningLog } from '../learning/log';
 import { retag } from '../learning/tagger';
 import { refreshDecision } from '../learning/capture';
+import { detectLeaks } from '../learning/leaks';
+import { computeAllMastery } from '../learning/mastery';
 import type { DecisionRecord, LearningProfile } from '../learning/types';
 import type { ProgressMode } from './store';
 
@@ -73,3 +75,9 @@ export function patchRecordedDecision(id: string, patch: Parameters<typeof patch
   }
 }
 export const encountersOf = (familyKey: string) => priorEncounters(profile, familyKey);
+
+/** Current per-concept mastery (frequency leaks included), for the dashboard and selector. */
+export function masterySnapshot(now = Date.now()) {
+  const leaks = detectLeaks(profile.decisions);
+  return { leaks, mastery: computeAllMastery(profile.decisions, { now, leaks }) };
+}
