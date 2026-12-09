@@ -62,7 +62,7 @@ describe('dashboard model', () => {
     buildDashboard(p, T0 + 121 * DAY, mulberry32(1)); // warm up
     const t = performance.now();
     const m = buildDashboard(p, T0 + 121 * DAY, mulberry32(1));
-    expect(performance.now() - t).toBeLessThan(process.env.COVERAGE ? 1000 : 100); // instrumented runs are slower
+    expect(performance.now() - t).toBeLessThan((globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env.COVERAGE ? 1000 : 100); // instrumented runs are slower
     expect(m.improving.length + m.declining.length).toBeGreaterThan(0);
     expect(m.retention).not.toBeNull();
   });
