@@ -4,7 +4,8 @@
 export type Grade = 'optimal' | 'acceptable' | 'minor' | 'moderate' | 'major' | 'critical';
 export type LegacyGrade = 'perfect' | 'good' | 'inaccuracy' | 'mistake';
 export type TrainingMode = 'adaptive' | 'weakness' | 'review' | 'concept' | 'assessment' | 'random' | 'challenge';
-export type ScenarioKind = 'preflop' | 'postflop' | 'pushfold';
+/** `range` and `frequency` are range-level drills (issue #27): graded directly, tagged by the drill. */
+export type ScenarioKind = 'preflop' | 'postflop' | 'pushfold' | 'range' | 'frequency';
 export type Street = 'preflop' | 'flop' | 'turn' | 'river';
 
 export interface BoardTexture {

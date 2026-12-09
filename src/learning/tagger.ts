@@ -187,6 +187,7 @@ function finalize(tags: ConceptTag[], cfg: TaggerConfig): ConceptTag[] {
 
 /** Re-tags a record in place when its tags are missing or from an older tagger. */
 export function retag(d: DecisionRecord, cfg?: TaggerConfig, force = false): boolean {
+  if (d.scenario.kind === 'range' || d.scenario.kind === 'frequency') return false; // tagged by the drill
   if (!force && d.taggerVersion === TAGGER_VERSION) return false;
   d.concepts = tagDecision(d, cfg);
   d.taggerVersion = TAGGER_VERSION;

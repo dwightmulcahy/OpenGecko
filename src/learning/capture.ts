@@ -1,13 +1,16 @@
 // Builds DecisionRecords from what the trainer knows at answer time (issue #16). Pure: no DOM.
 import { hash32, newId, type Rng } from './rng';
 import { boardTexture, lineShape, madeHand, potOdds, stackBand, streetOfBoard, textureCode } from './features';
-import { retag } from './tagger';
+import { retag, TAGGER_VERSION } from './tagger';
 import { gradeRecord, normalizedLoss, toLegacy } from './grading';
-import type { ActionRecord, DecisionRecord, LegacyGrade, ScenarioKind, SpotFeatures, TrainingMode } from './types';
+import type { ActionRecord, ConceptTag, DecisionRecord, Grade, LegacyGrade, ScenarioKind, SpotFeatures, TrainingMode } from './types';
 
 export interface CaptureInput {
   kind: ScenarioKind;
   mode?: TrainingMode;
+  /** Range / frequency drills: grade and concept tags set by the drill (not the tagger). */
+  grade?: Grade;
+  concepts?: ConceptTag[];
   confidence?: DecisionRecord['confidence'];
   why?: DecisionRecord['why'];
   source?: 'training' | 'assessment';
@@ -53,14 +56,20 @@ export function evLoss(actions: ActionRecord[], chosen: number): number | null {
 
 export function buildDecision(c: CaptureInput): DecisionRecord {
   const d = buildUntagged(c);
+  if (isRangeDrill(d) && c.grade) {
+    d.grade = c.grade; d.legacyGrade = toLegacy(c.grade); d.concepts = c.concepts ?? []; d.taggerVersion = TAGGER_VERSION;
+    return d;
+  }
   refreshDecision(d);
   if (c.legacyGrade) d.legacyGrade = c.legacyGrade;
   return d;
 }
 
 /** (Re)computes the grade and concept tags, e.g. after equity features arrive. */
+export const isRangeDrill = (d: Pick<DecisionRecord, 'scenario'>) => d.scenario.kind === 'range' || d.scenario.kind === 'frequency';
+
 export function refreshDecision(d: DecisionRecord) {
-  if (d.migrated) return d;
+  if (d.migrated || isRangeDrill(d)) return d;
   const g = gradeRecord(d);
   d.grade = g.grade;
   d.legacyGrade = toLegacy(g.grade);
