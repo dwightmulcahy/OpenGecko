@@ -4,7 +4,7 @@ import { isMissGrade } from './grading';
 import type { Mastery } from './mastery';
 import { detectPatterns, familyText } from './patterns';
 import type { ConceptView } from './select';
-import type { BucketWeights } from './config';
+import { cfg as conf, type BucketWeights } from './config';
 import type { DecisionRecord, LearningProfile } from './types';
 
 // ------------------------------------------------------------------ stages
@@ -15,9 +15,9 @@ export type Stage = 'worked' | 'help' | 'independent';
  * then help (hints) while mastery < 40, then independent practice.
  */
 export function stageOf(v: Pick<ConceptView, 'confidence' | 'mastery'> | undefined, workedShown: boolean): Stage {
-  const confidence = v?.confidence ?? 0, mastery = v?.mastery ?? 50;
-  if (!workedShown && confidence < 0.2) return 'worked';
-  return mastery < 40 ? 'help' : 'independent';
+  const s = conf().session, confidence = v?.confidence ?? 0, mastery = v?.mastery ?? 50;
+  if (!workedShown && confidence < s.workedBelowConfidence) return 'worked';
+  return mastery < s.helpBelowMastery ? 'help' : 'independent';
 }
 
 // ------------------------------------------------------------------ hints
@@ -50,11 +50,11 @@ export function hintFor(i: HintInput): string | null {
 
 export type Phase = 'warmup' | 'main' | 'close-review' | 'close-new';
 /** Session layout: 2 warm-up, the main block, then 2 due reviews and one new concept (worked example). */
-export function phaseOf(index: number, size: number): Phase {
-  if (size < 6) return 'main';
-  if (index < 2) return 'warmup';
+export function phaseOf(index: number, size: number, s = conf().session): Phase {
+  if (size < s.warmup + s.closeReviews + 2) return 'main';
+  if (index < s.warmup) return 'warmup';
   if (index >= size - 1) return 'close-new';
-  if (index >= size - 3) return 'close-review';
+  if (index >= size - 1 - s.closeReviews) return 'close-review';
   return 'main';
 }
 /** Warm-up draws only from mastered and partially mastered concepts. */

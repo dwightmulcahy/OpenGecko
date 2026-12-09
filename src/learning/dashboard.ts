@@ -1,7 +1,7 @@
 // Read API for the learning dashboard (issue #25): one pure function turns a profile into every
 // panel's data. The UI only renders this model.
 import { CONCEPT_BY_ID } from './concepts';
-import { DEFAULTS } from './config';
+import { cfg as conf } from './config';
 import { isMissGrade, severity } from './grading';
 import { assessmentResults, trainingVsUnseen, type AssessmentResult, type Interval } from './assessment';
 import { detectLeaks, bucketConcept, leakBucket } from './leaks';
@@ -75,11 +75,11 @@ export function buildDashboard(p: LearningProfile, now: number, rng: Rng, opts: 
   const weighted = concepts.filter((c) => c.decisions);
   const W = weighted.reduce((s, c) => s + c.decisions, 0);
   const overall = W ? weighted.reduce((s, c) => s + c.score * c.decisions, 0) / W : null;
-  const conf = W ? weighted.reduce((s, c) => s + c.confidence * c.decisions, 0) / W : 0;
-  const halfBand = (1 - conf) * 25;
+  const meanConf = W ? weighted.reduce((s, c) => s + c.confidence * c.decisions, 0) / W : 0;
+  const halfBand = (1 - meanConf) * 25;
 
   const tvu = trainingVsUnseen(p.decisions);
-  const assessments = assessmentResults(p.decisions, rng, { ...DEFAULTS.assessment, bootstrap: 400 }); // dashboard: fewer resamples, same intervals to ±1 pt
+  const assessments = assessmentResults(p.decisions, rng, { ...conf().assessment, bootstrap: 400 }); // dashboard: fewer resamples, same intervals to ±1 pt
   const lastAssessment = assessments.length ? assessments[assessments.length - 1].quality : null;
 
   // position × street heatmap and accuracy breakdowns (training only)

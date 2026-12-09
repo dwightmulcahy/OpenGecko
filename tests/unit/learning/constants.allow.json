@@ -1,0 +1,23 @@
+{
+  "assessment.ts": 10,
+  "capture.ts": 4,
+  "concepts.ts": 27,
+  "dashboard.ts": 19,
+  "features.ts": 20,
+  "feedback.ts": 5,
+  "grading.ts": 7,
+  "leaks.ts": 1,
+  "log.ts": 1,
+  "mastery.ts": 24,
+  "metacognition.ts": 15,
+  "patterns.ts": 2,
+  "profile.ts": 0,
+  "rangedrills.ts": 11,
+  "rng.ts": 15,
+  "scheduler.ts": 14,
+  "select.ts": 23,
+  "sessions.ts": 9,
+  "tagger.ts": 65,
+  "types.ts": 1,
+  "variation.ts": 34
+}

@@ -16,7 +16,7 @@ function unitHash(s: string): number {
   return (h >>> 0) / 4294967296;
 }
 
-/** True when a family belongs to the held-out assessment partition (deterministic, salted by pool version). */
+/** True when a family belongs to the held-out assessment partition (deterministic, salted by pool version). Assessment always uses DEFAULTS.assessment, never personal settings. */
 export function isHeldOut(familyKey: string, cfg: AssessmentConfig = DEFAULTS.assessment): boolean {
   return unitHash(`${cfg.poolVersion}|${familyKey}`) < cfg.heldOutShare;
 }

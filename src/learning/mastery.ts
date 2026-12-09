@@ -1,6 +1,6 @@
 // Per-concept mastery 0–100 with confidence, gates and decay (issue #19). Pure and deterministic:
 // pass `now` explicitly. Formulas are documented in docs/learning/mastery.md.
-import { DEFAULTS, type MasteryConfig } from './config';
+import { cfg as conf, type MasteryConfig } from './config';
 import type { Leak } from './leaks';
 import type { DecisionRecord } from './types';
 import { whyAccuracy } from './metacognition';
@@ -30,7 +30,7 @@ export interface Mastery {
 }
 
 /** Quality of one decision in [0, 1]: 1 for optimal/acceptable, 0 for critical, else 1 − L/0.12. */
-export function quality(d: Pick<DecisionRecord, 'grade' | 'evLossNorm'> & { confidence?: DecisionRecord['confidence']; hint?: true }, cfg: MasteryConfig = DEFAULTS.mastery): number {
+export function quality(d: Pick<DecisionRecord, 'grade' | 'evLossNorm'> & { confidence?: DecisionRecord['confidence']; hint?: true }, cfg: MasteryConfig = conf().mastery): number {
   if (d.grade === 'optimal' || d.grade === 'acceptable') return d.confidence === 1 || d.hint ? 0.6 : 1; // a correct guess or hinted answer counts as 3 of 5
   if (d.grade === 'critical') return 0;
   const L = d.evLossNorm ?? cfg.zeroQualityLoss / 2;
@@ -44,7 +44,7 @@ export function levelOf(score: number, mastered: boolean): MasteryLevel {
 export const confidenceLabel = (c: number): ConfidenceLabel => (c < 0.4 ? 'low' : c <= 0.7 ? 'medium' : 'high');
 
 /** Decisions that count as evidence for `concept`, oldest first. */
-export function evidenceFor(concept: string, decisions: DecisionRecord[], now: number, cfg: MasteryConfig = DEFAULTS.mastery): Evidence[] {
+export function evidenceFor(concept: string, decisions: DecisionRecord[], now: number, cfg: MasteryConfig = conf().mastery): Evidence[] {
   const out: Evidence[] = [];
   for (const d of decisions) {
     if (d.migrated || d.worked || !d.grade || d.grade === 'unscorable') continue; // worked examples show the answer first
@@ -69,7 +69,7 @@ function smoothed(ev: Evidence[], center: number, k: number) {
 }
 
 export function computeMastery(concept: string, decisions: DecisionRecord[], opts: { now: number; leaks?: Leak[]; cfg?: MasteryConfig }): Mastery {
-  const cfg = opts.cfg ?? DEFAULTS.mastery, now = opts.now;
+  const cfg = opts.cfg ?? conf().mastery, now = opts.now;
   const all = evidenceFor(concept, decisions, now, cfg);
   // assessment answers (unseen spots) feed only the transfer term T, never the training estimates
   const ev = all.filter((e) => !e.assessment);

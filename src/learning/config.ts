@@ -15,6 +15,24 @@ export interface LearningConfig {
   selection: SelectionConfig;
   variation: VariationConfig;
   assessment: AssessmentConfig;
+  adaptive: { enabled: boolean };
+  feedback: FeedbackConfig;
+  session: { length: number; structured: boolean; warmup: number; closeReviews: number; workedBelowConfidence: number; helpBelowMastery: number };
+  focus: { format: 'any' | 'cash' | 'tournament' };
+  difficulty: { challengeStart: number; challengeStep: number; challengeStepAfter: number };
+  patterns: { window: number; minCostly: number; minDirection: number; showEvery: number };
+  drills: { freqGradePts: [number, number, number]; paintMixed: [number, number]; paintGrades: [number, number, number, number]; tagWeight: number };
+}
+
+/** Feedback and metacognition (issues #24, #26, #28). */
+export interface FeedbackConfig {
+  detail: 'short' | 'standard' | 'full';
+  confidencePrompt: boolean;
+  /** Share of eligible decisions that get a "why" question first (0 = off). */
+  predictExplainRate: number;
+  /** Minimum truth margin for a "why" question. */
+  whyMargin: number;
+  hints: boolean;
 }
 
 /** Held-out assessment pool (issue #23). */
@@ -90,6 +108,8 @@ export interface ScheduleConfig {
   mixedFreq: number;
   /** Max history entries kept per item. */
   historySize: number;
+  /** Review intensity: intervals are divided by this (1.4 = reviews come sooner). */
+  frequencyMultiplier: number;
 }
 
 /** Concept mastery (issue #19). */
@@ -187,7 +207,7 @@ export const DEFAULTS: LearningConfig = {
   },
   schedule: {
     handSteps: [[3, 7], [10, 20], [30, 50]], daySteps: [1, 3, 7, 14, 30, 60, 90],
-    easeStart: 2.3, easeMin: 1.3, easeMax: 2.8, mixedWindow: 3, mixedFreq: 0.2, historySize: 20,
+    easeStart: 2.3, easeMin: 1.3, easeMax: 2.8, mixedWindow: 3, mixedFreq: 0.2, historySize: 20, frequencyMultiplier: 1,
   },
   selection: {
     buckets: { weak: 0.4, partial: 0.25, new: 0.2, mastered: 0.1, challenge: 0.05 },
@@ -197,24 +217,114 @@ export const DEFAULTS: LearningConfig = {
   },
   variation: { shares: { exact: 0.1, near: 0.4, concept: 0.35, contrast: 0.15 }, maxTries: 8, minSpr: 0.5 },
   assessment: { heldOutShare: 0.15, poolVersion: 'v1', size: 30, everyDays: 7, everyDecisions: 300, baselineAfter: 20, gapWarning: 0.15, minSamples: 8, bootstrap: 1000 },
+  adaptive: { enabled: true },
+  feedback: { detail: 'standard', confidencePrompt: true, predictExplainRate: 1 / 6, whyMargin: 0.1, hints: true },
+  session: { length: 20, structured: true, warmup: 2, closeReviews: 2, workedBelowConfidence: 0.2, helpBelowMastery: 40 },
+  focus: { format: 'any' },
+  difficulty: { challengeStart: 0.5, challengeStep: 0.1, challengeStepAfter: 3 },
+  patterns: { window: 50, minCostly: 3, minDirection: 8, showEvery: 20 },
+  drills: { freqGradePts: [5, 10, 20], paintMixed: [0.3, 0.7], paintGrades: [0.9, 0.8, 0.65, 0.5], tagWeight: 0.3 },
 };
 
 /** Fills gaps from DEFAULTS and clamps numbers to sane ranges. */
-export type LearningConfigInput = Partial<Omit<LearningConfig, 'tagger' | 'grading' | 'leaks' | 'mastery' | 'schedule' | 'selection' | 'variation' | 'assessment'>> & {
-  tagger?: Partial<TaggerConfig>; grading?: Partial<GradingConfig>; leaks?: Partial<LeakConfig>; mastery?: Partial<MasteryConfig>; schedule?: Partial<ScheduleConfig>; selection?: Partial<SelectionConfig>; variation?: Partial<VariationConfig>; assessment?: Partial<AssessmentConfig>;
-};
+type DeepPartial<T> = { [K in keyof T]?: T[K] extends unknown[] ? T[K] : T[K] extends object ? DeepPartial<T[K]> : T[K] };
+export type LearningConfigInput = DeepPartial<LearningConfig>;
 
-export function resolveConfig(partial: LearningConfigInput = {}): LearningConfig {
-  const c = {
-    ...DEFAULTS, ...partial, tagger: { ...DEFAULTS.tagger, ...partial.tagger }, grading: { ...DEFAULTS.grading, ...partial.grading }, leaks: { ...DEFAULTS.leaks, ...partial.leaks },
-    mastery: { ...DEFAULTS.mastery, ...partial.mastery },
-    schedule: { ...DEFAULTS.schedule, ...partial.schedule },
-    selection: { ...DEFAULTS.selection, ...partial.selection },
-    variation: { ...DEFAULTS.variation, ...partial.variation },
-    assessment: { ...DEFAULTS.assessment, ...partial.assessment },
-  };
-  const clamp = (x: unknown, lo: number, hi: number, d: number) => (typeof x === 'number' && Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d);
-  c.maxDecisions = Math.round(clamp(c.maxDecisions, 100, 10_000, DEFAULTS.maxDecisions));
-  c.logSize = Math.round(clamp(c.logSize, 10, 5000, DEFAULTS.logSize));
+/** Documented range of every numeric setting (used for clamping and the Advanced settings UI). */
+export interface SettingSpec { path: string; label: string; min: number; max: number; step: number; issue: number; integer?: boolean }
+export const SETTINGS: SettingSpec[] = [
+  { path: 'maxDecisions', label: 'Decision records kept', min: 100, max: 10_000, step: 100, issue: 16, integer: true },
+  { path: 'logSize', label: 'Log size', min: 10, max: 5000, step: 10, issue: 16, integer: true },
+  { path: 'selection.buckets.weak', label: 'Bucket mix: weak', min: 0, max: 1, step: 0.05, issue: 21 },
+  { path: 'selection.buckets.partial', label: 'Bucket mix: partial', min: 0, max: 1, step: 0.05, issue: 21 },
+  { path: 'selection.buckets.new', label: 'Bucket mix: new', min: 0, max: 1, step: 0.05, issue: 21 },
+  { path: 'selection.buckets.mastered', label: 'Bucket mix: mastered', min: 0, max: 1, step: 0.05, issue: 21 },
+  { path: 'selection.buckets.challenge', label: 'Bucket mix: challenge', min: 0, max: 1, step: 0.05, issue: 21 },
+  { path: 'selection.temperature', label: 'Softmax temperature', min: 0.05, max: 2, step: 0.05, issue: 21 },
+  { path: 'selection.adaptRate', label: 'Bucket mix adaptation rate (0 = off)', min: 0, max: 1, step: 0.05, issue: 21 },
+  { path: 'selection.maxConceptShare', label: 'Max concept share per window', min: 0.1, max: 1, step: 0.05, issue: 21 },
+  { path: 'selection.noRepeatKey', label: 'No exact repeat within (hands)', min: 1, max: 500, step: 1, issue: 21, integer: true },
+  { path: 'selection.noRepeatFamily', label: 'No family repeat within (hands)', min: 1, max: 100, step: 1, issue: 21, integer: true },
+  { path: 'selection.starveAfter', label: 'Starvation floor after (hands)', min: 5, max: 500, step: 1, issue: 21, integer: true },
+  { path: 'schedule.frequencyMultiplier', label: 'Review frequency multiplier', min: 0.5, max: 2, step: 0.1, issue: 20 },
+  { path: 'schedule.easeStart', label: 'Starting ease', min: 1.3, max: 2.8, step: 0.1, issue: 20 },
+  { path: 'schedule.easeMin', label: 'Minimum ease', min: 1, max: 2.8, step: 0.1, issue: 20 },
+  { path: 'schedule.easeMax', label: 'Maximum ease', min: 1.3, max: 4, step: 0.1, issue: 20 },
+  { path: 'grading.tolerance', label: 'EV tolerance (share of pot)', min: 0, max: 0.05, step: 0.001, issue: 18 },
+  { path: 'grading.minor', label: 'Minor error up to (share of pot)', min: 0.005, max: 0.1, step: 0.005, issue: 18 },
+  { path: 'grading.moderate', label: 'Moderate error up to', min: 0.01, max: 0.2, step: 0.005, issue: 18 },
+  { path: 'grading.major', label: 'Major error up to', min: 0.02, max: 0.5, step: 0.01, issue: 18 },
+  { path: 'leaks.minSamples', label: 'Frequency leak: minimum sample', min: 5, max: 100, step: 1, issue: 18, integer: true },
+  { path: 'leaks.minGap', label: 'Frequency leak: minimum gap', min: 0.05, max: 0.5, step: 0.01, issue: 18 },
+  { path: 'leaks.alpha', label: 'Frequency leak: significance level', min: 0.001, max: 0.2, step: 0.001, issue: 18 },
+  { path: 'mastery.priorAlpha', label: 'Mastery prior α', min: 0.5, max: 10, step: 0.5, issue: 19 },
+  { path: 'mastery.priorBeta', label: 'Mastery prior β', min: 0.5, max: 10, step: 0.5, issue: 19 },
+  { path: 'mastery.halfLifeDays', label: 'Recency half-life (days)', min: 7, max: 365, step: 1, issue: 19 },
+  { path: 'mastery.decayPerPeriod', label: 'Decay per 30 days', min: 0, max: 0.5, step: 0.01, issue: 19 },
+  { path: 'mastery.varietyFamilies', label: 'Families needed for variety', min: 1, max: 20, step: 1, issue: 19, integer: true },
+  { path: 'mastery.retentionReviewsFor90', label: 'Spaced reviews needed above 90', min: 0, max: 20, step: 1, issue: 19, integer: true },
+  { path: 'difficulty.challengeStepAfter', label: 'Challenge: step up after good answers', min: 1, max: 10, step: 1, issue: 21, integer: true },
+  { path: 'feedback.predictExplainRate', label: '"Why" question rate', min: 0, max: 1, step: 0.05, issue: 26 },
+  { path: 'feedback.whyMargin', label: '"Why" minimum truth margin', min: 0.05, max: 0.5, step: 0.01, issue: 26 },
+  { path: 'session.length', label: 'Session length (hands)', min: 10, max: 50, step: 5, issue: 28, integer: true },
+  { path: 'patterns.showEvery', label: 'Show a pattern at most every (hands)', min: 1, max: 200, step: 1, issue: 24, integer: true },
+  { path: 'drills.tagWeight', label: 'Range drill weight in mastery', min: 0, max: 1, step: 0.05, issue: 27 },
+];
+
+const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+function merge<T>(base: T, over: unknown): T {
+  if (!isObj(over) || !isObj(base)) return base;
+  const out: Record<string, unknown> = { ...(base as Record<string, unknown>) };
+  for (const [k, v] of Object.entries(over)) {
+    if (!(k in out)) continue; // unknown keys are dropped
+    const b = out[k];
+    if (isObj(b)) out[k] = merge(b, v);
+    else if (Array.isArray(b)) out[k] = Array.isArray(v) && v.length === b.length && v.every((x, i) => typeof x === typeof b[i]) ? v : b;
+    else out[k] = typeof v === typeof b ? v : b;
+  }
+  return out as T;
+}
+const getPath = (o: unknown, path: string) => path.split('.').reduce<unknown>((x, k) => (isObj(x) ? x[k] : undefined), o);
+function setPath(o: Record<string, unknown>, path: string, v: unknown) {
+  const ks = path.split('.'); let x = o;
+  for (const k of ks.slice(0, -1)) x = x[k] as Record<string, unknown>;
+  x[ks[ks.length - 1]] = v;
+}
+
+/**
+ * Fills gaps from DEFAULTS, drops unknown or wrongly-typed values and clamps every numeric
+ * setting to its documented range. Never throws: anything unreadable gives the defaults.
+ */
+export function resolveConfig(partial: LearningConfigInput | unknown = {}): LearningConfig {
+  const c = merge(structuredClone(DEFAULTS), partial) as LearningConfig & Record<string, unknown>;
+  for (const s of SETTINGS) {
+    const v = getPath(c, s.path) as number;
+    const ok = typeof v === 'number' && Number.isFinite(v);
+    let x = ok ? Math.min(s.max, Math.max(s.min, v)) : (getPath(DEFAULTS, s.path) as number);
+    if (s.integer) x = Math.round(x);
+    setPath(c, s.path, x);
+  }
+  if (c.schedule.easeMin > c.schedule.easeMax) [c.schedule.easeMin, c.schedule.easeMax] = [c.schedule.easeMax, c.schedule.easeMin];
+  c.schedule.easeStart = Math.min(c.schedule.easeMax, Math.max(c.schedule.easeMin, c.schedule.easeStart));
+  const mix = c.selection.buckets, sum = Object.values(mix).reduce((a, b) => a + b, 0);
+  if (sum <= 0) c.selection.buckets = { ...DEFAULTS.selection.buckets };
+  else for (const k of Object.keys(mix) as (keyof typeof mix)[]) mix[k] = mix[k] / sum;
+  if (!['short', 'standard', 'full'].includes(c.feedback.detail)) c.feedback.detail = DEFAULTS.feedback.detail;
+  if (!['any', 'cash', 'tournament'].includes(c.focus.format)) c.focus.format = DEFAULTS.focus.format;
   return c;
 }
+
+/** Review intensity presets (simple settings): frequency multiplier and a bucket-mix shift. */
+export type Intensity = 'light' | 'normal' | 'intense';
+export function intensityPreset(i: Intensity): LearningConfigInput {
+  const b = DEFAULTS.selection.buckets;
+  if (i === 'light') return { schedule: { frequencyMultiplier: 0.7 }, selection: { buckets: { ...b, weak: b.weak - 0.1, partial: b.partial + 0.05, mastered: b.mastered + 0.05 } } };
+  if (i === 'intense') return { schedule: { frequencyMultiplier: 1.4 }, selection: { buckets: { ...b, weak: b.weak + 0.1, new: b.new - 0.05, mastered: b.mastered - 0.05 } } };
+  return { schedule: { frequencyMultiplier: 1 }, selection: { buckets: { ...b } } };
+}
+
+// ------------------------------------------------------------------ active config
+let active: LearningConfig = DEFAULTS;
+/** The config engine modules read by default (the player's settings once loaded). */
+export const cfg = (): LearningConfig => active;
+export function setActiveConfig(c: LearningConfig) { active = c; }

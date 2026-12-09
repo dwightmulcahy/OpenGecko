@@ -1,7 +1,7 @@
 // Deterministic concept tagger (issue #17): SpotFeatures + solver output → concept tags with evidence.
 // Rules are documented in docs/learning/concepts.md; bump TAGGER_VERSION whenever one changes.
 import { CONCEPT_ORDER } from './concepts';
-import { DEFAULTS, type TaggerConfig } from './config';
+import { cfg as conf, type TaggerConfig } from './config';
 import type { ActionRecord, ConceptTag, DecisionRecord } from './types';
 
 export const TAGGER_VERSION = 1;
@@ -25,7 +25,7 @@ interface Ctx {
  * concept skill, not only error counts. Keeps the top `maxTags` tags of weight ≥ `minWeight`;
  * the heaviest is marked primary.
  */
-export function tagDecision(d: DecisionRecord, cfg: TaggerConfig = DEFAULTS.tagger): ConceptTag[] {
+export function tagDecision(d: DecisionRecord, cfg: TaggerConfig = conf().tagger): ConceptTag[] {
   if (!isScorable(d)) return [];
   const a = d.actions[d.chosen];
   const maxFreq = Math.max(...d.actions.map((x) => x.freq ?? 0));

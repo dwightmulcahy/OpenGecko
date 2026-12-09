@@ -2,7 +2,7 @@
 // a mistake; always taking the 30% line is. Compares how often the player takes each kind of action
 // with the solver's average frequency over the same decisions, using an exact two-sided binomial
 // test with Holm correction across action kinds.
-import { DEFAULTS, type LeakConfig } from './config';
+import { cfg as conf, type LeakConfig } from './config';
 import type { DecisionRecord } from './types';
 
 export type ActionGroup = 'fold' | 'passive' | 'aggressive';
@@ -63,7 +63,7 @@ export function bucketConcept(ds: DecisionRecord[]): string {
 }
 
 /** Tests one bucket of comparable decisions. Returns the significant leaks (possibly none). */
-export function testBucket(ds: DecisionRecord[], cfg: LeakConfig = DEFAULTS.leaks): Leak[] {
+export function testBucket(ds: DecisionRecord[], cfg: LeakConfig = conf().leaks): Leak[] {
   const n = ds.length;
   if (n < cfg.minSamples) return [];
   const groups: ActionGroup[] = ['fold', 'passive', 'aggressive'];
@@ -90,7 +90,7 @@ export function testBucket(ds: DecisionRecord[], cfg: LeakConfig = DEFAULTS.leak
 }
 
 /** Finds frequency leaks across all scorable decisions, grouped by decision family. */
-export function detectLeaks(decisions: DecisionRecord[], cfg: LeakConfig = DEFAULTS.leaks): Leak[] {
+export function detectLeaks(decisions: DecisionRecord[], cfg: LeakConfig = conf().leaks): Leak[] {
   const buckets = new Map<string, DecisionRecord[]>();
   for (const d of decisions) {
     if (d.migrated || d.grade === 'unscorable' || d.chosen < 0 || d.actions.some((a) => a.freq === null)) continue;

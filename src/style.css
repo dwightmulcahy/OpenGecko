@@ -356,3 +356,8 @@ dialog.about .about-actions button.primary { color: var(--accent-ink); }
 .worked-example table { margin-top: 6px; }
 .hint { font-size: 13px; color: #9ad; }
 .session-summary h3 { margin-top: 0; }
+.settings-modal { max-height: 90vh; overflow: auto; }
+.settings .set-row { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.settings .set-row small { grid-column: 1 / -1; }
+.settings .set-advanced { margin-top: 10px; }
+.settings .set-advanced input[type=number] { width: 90px; }

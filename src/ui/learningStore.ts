@@ -6,7 +6,7 @@ import { retag } from '../learning/tagger';
 import { refreshDecision } from '../learning/capture';
 import { detectLeaks, type Leak } from '../learning/leaks';
 import { adaptWeights } from '../learning/select';
-import { DEFAULTS, type BucketWeights } from '../learning/config';
+import { DEFAULTS, cfg, resolveConfig, setActiveConfig, type BucketWeights, type LearningConfigInput } from '../learning/config';
 import { isMissGrade } from '../learning/grading';
 import { computeAllMastery } from '../learning/mastery';
 import { dueItems, migrateReviewQueue, onDecision } from '../learning/scheduler';
@@ -124,7 +124,7 @@ export function masterySnapshot(now = Date.now()) {
 export function selectionWeights(leaks?: Leak[]): BucketWeights {
   const s = profile.settings as { bucketWeights?: BucketWeights; weightsSession?: string };
   if (s.weightsSession === sessionId && s.bucketWeights) return s.bucketWeights;
-  const current = s.bucketWeights ?? DEFAULTS.selection.buckets;
+  const current = s.bucketWeights ?? cfg().selection.buckets;
   const prevId = [...profile.decisions].reverse().find((d) => d.sessionId !== sessionId && !d.migrated)?.sessionId;
   const prev = prevId ? profile.decisions.filter((d) => d.sessionId === prevId && d.grade && d.grade !== 'unscorable') : [];
   let next = current;
@@ -139,3 +139,41 @@ export function selectionWeights(leaks?: Leak[]): BucketWeights {
   s.weightsSession = sessionId;
   return next;
 }
+
+// ------------------------------------------------------------------ settings (issue #29)
+/** Applies the profile's saved settings (clamped) as the engine's active config. */
+function applySettings() {
+  const raw = (profile.settings as { config?: unknown }).config;
+  const c = resolveConfig(raw ?? {});
+  if (raw !== undefined && (typeof raw !== 'object' || raw === null)) learningLog.emit('settings.reset', { reason: 'malformed settings' });
+  setActiveConfig(c);
+}
+export const getSettings = () => cfg();
+/** The raw overrides the player saved (what the Advanced view edits). */
+export const getSettingOverrides = (): LearningConfigInput => ((profile.settings as { config?: LearningConfigInput }).config ?? {});
+/** Merges a change into the saved settings, re-clamps and persists (follows the player across devices). */
+export function updateSettings(change: LearningConfigInput) {
+  const merged = mergeInput(getSettingOverrides(), change);
+  (profile.settings as { config?: LearningConfigInput }).config = merged;
+  delete (profile.settings as { bucketWeights?: unknown }).bucketWeights; // the mix may have changed
+  applySettings();
+  learningLog.emit('settings.changed', { change });
+  persist();
+}
+export function resetSettings() {
+  delete (profile.settings as { config?: unknown }).config;
+  applySettings();
+  learningLog.emit('settings.reset', { reason: 'reset to defaults' });
+  persist();
+}
+function mergeInput(a: unknown, b: unknown): LearningConfigInput {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) return (b ?? {}) as LearningConfigInput;
+  const out: Record<string, unknown> = { ...(a as Record<string, unknown>) };
+  for (const [k, v] of Object.entries((b ?? {}) as Record<string, unknown>)) {
+    out[k] = v && typeof v === 'object' && !Array.isArray(v) ? mergeInput(out[k], v) : v;
+  }
+  return out as LearningConfigInput;
+}
+applySettings();
+onLearningChange(() => { if ((profile.settings as { config?: unknown }).config !== lastApplied) { lastApplied = (profile.settings as { config?: unknown }).config; applySettings(); } });
+let lastApplied: unknown = (profile.settings as { config?: unknown }).config;
