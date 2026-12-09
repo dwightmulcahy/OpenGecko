@@ -9,17 +9,14 @@ export type ActionGroup = 'fold' | 'passive' | 'aggressive';
 export const groupOf = (kind: string): ActionGroup => (kind === 'fold' ? 'fold' : kind === 'check' || kind === 'call' ? 'passive' : 'aggressive');
 const GROUP_TEXT: Record<ActionGroup, string> = { fold: 'fold', passive: 'check/call', aggressive: 'bet/raise' };
 
-function logChoose(n: number, k: number) {
-  let s = 0;
-  for (let i = 1; i <= k; i++) s += Math.log(n - k + i) - Math.log(i);
-  return s;
-}
-
-/** Exact two-sided binomial p-value: P(any outcome at most as likely as k | n, p). */
+/** Exact two-sided binomial p-value: P(any outcome at most as likely as k | n, p). O(n). */
 export function binomialTwoSided(k: number, n: number, p: number): number {
   if (p <= 0) return k === 0 ? 1 : 0;
   if (p >= 1) return k === n ? 1 : 0;
-  const pmf = (x: number) => Math.exp(logChoose(n, x) + x * Math.log(p) + (n - x) * Math.log(1 - p));
+  const lf = new Float64Array(n + 1);
+  for (let i = 1; i <= n; i++) lf[i] = lf[i - 1] + Math.log(i);
+  const lp = Math.log(p), lq = Math.log(1 - p);
+  const pmf = (x: number) => Math.exp(lf[n] - lf[x] - lf[n - x] + x * lp + (n - x) * lq);
   const pk = pmf(k);
   let total = 0;
   for (let x = 0; x <= n; x++) { const px = pmf(x); if (px <= pk * (1 + 1e-7)) total += px; }

@@ -3,6 +3,7 @@
 import { DEFAULTS, type ScheduleConfig } from './config';
 import { randInt, type Rng } from './rng';
 import { isMissGrade } from './grading';
+import { confidentMiss } from './metacognition';
 import type { DecisionRecord, Grade, LearningProfile, ReviewItem, ScenarioKind } from './types';
 
 const DAY = 86_400_000;
@@ -92,7 +93,8 @@ export function onDecision(p: LearningProfile, d: DecisionRecord, now: number, r
   const clock: Clock = { now, hand: p.handClock };
   const events: ScheduleEvent[] = [];
   if (d.source !== 'training' || !d.grade || d.grade === 'unscorable' || !d.concepts.length) return events;
-  const q = QUALITY[d.grade];
+  // a wrong answer given with certainty always restarts the item (shortest first review)
+  const q = confidentMiss(d) ? Math.min(QUALITY[d.grade], 1) : QUALITY[d.grade];
   const tagged = new Set(d.concepts.map((t) => t.id));
   for (const it of sched) {
     if (it.familyKey !== d.scenario.familyKey || !tagged.has(it.concept) || !isDue(it, clock)) continue;

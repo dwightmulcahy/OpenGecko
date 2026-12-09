@@ -8,6 +8,7 @@ import { computeAllMastery, type Mastery } from './mastery';
 import type { Leak } from './leaks';
 import type { Rng } from './rng';
 import { dueItems, overdueRatio } from './scheduler';
+import { confidentMiss } from './metacognition';
 import type { DecisionRecord, LearningProfile, ScenarioKind, Street, TrainingMode } from './types';
 
 export const BUCKETS: Bucket[] = ['weak', 'partial', 'new', 'mastered', 'challenge'];
@@ -296,7 +297,8 @@ export function conceptViews(p: LearningProfile, now: number, cfg: SelectionConf
     const item = due.find((it) => it.concept === c);
     out.set(c, {
       mastery: m.score, confidence: m.confidence, seen: all.length,
-      severity: misses.length ? mean(misses.map((d) => Math.min(1, (d.evLossNorm ?? 0.06) / 0.12))) : 0,
+      // confident misses ("Certain" but wrong) weigh 1.5× — misconceptions are worth fixing first
+      severity: misses.length ? mean(misses.map((d) => Math.min(1, ((d.evLossNorm ?? 0.06) / 0.12) * (confidentMiss(d) ? 1.5 : 1)))) : 0,
       errorRate: (misses.length + 1) / (recent.length + 2),
       recentMajor: recent.slice(-5).some((d) => d.grade === 'major' || d.grade === 'critical'),
       overdue: item ? 0.5 + 0.5 * Math.min(1, Math.max(0, overdueRatio(item, clock) - 1)) : 0,

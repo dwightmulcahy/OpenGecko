@@ -18,6 +18,7 @@ import { historyView } from './replayView';
 import { PF_NODE_INFO, type PFNode, type PFResult } from '../engine/pushfold';
 import { GRADE_LABEL } from '../learning/grading';
 import { buildFeedback, type DetailLevel, type StackFlipInput } from '../learning/feedback';
+import { CONFIDENCE_LABEL, whyNote, whyQuestion, type WhyQuestion } from '../learning/metacognition';
 import { detectPatterns, nextPattern } from '../learning/patterns';
 import { allowedFor, assessmentDue, assessmentResults, isHeldOut, pickFamily, planAssessment, seenFamilies, trainingVsUnseen, transferGaps } from '../learning/assessment';
 import { stackBand } from '../learning/features';
@@ -30,7 +31,7 @@ import { CONCEPTS, CONCEPT_BY_ID } from '../learning/concepts';
 import { postflopEntries, preflopEntries, pushfoldEntries } from './catalog';
 import { progressView } from './progress';
 import { buildDecision, comboVsClass, configHash, familyKey, nutShare, postflopFamily, pushfoldFamily } from '../learning/capture';
-import type { ActionRecord, ReviewItem, ScenarioKind, TrainingMode } from '../learning/types';
+import type { ActionRecord, DecisionRecord, ReviewItem, ScenarioKind, TrainingMode } from '../learning/types';
 import { riskPremium } from '../learning/features';
 import { clearSchedule, combosOfClass, dueReviews, encountersOf, getLearningProfile, patchRecordedDecision, recordDecision, scheduledCount, selectionWeights, sessionId } from './learningStore';
 import { PF_PRESETS, PF_SEATS, explainPushFold, pfFrames, pickClass, randomScenario, scenarioForFamily } from './pushfold';
@@ -100,7 +101,9 @@ export function trainerView(): HTMLElement {
   let format = (['any', 'cash', 'tournament'].includes(prefs.format) ? prefs.format : 'any') as 'any' | 'cash' | 'tournament';
   let focus = prefs.focus || 'post.pot_odds';
   let feedbackLevel = (['short', 'standard', 'full'].includes(prefs.feedback) ? prefs.feedback : 'standard') as DetailLevel;
-  const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify({ mode, drill, format, focus, feedback: feedbackLevel })); } catch { /* ignore */ } };
+  let confidenceOn = prefs.confidence !== 'off';
+  let whyOn = prefs.why !== 'off';
+  const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify({ mode, drill, format, focus, feedback: feedbackLevel, confidence: confidenceOn ? 'on' : 'off', why: whyOn ? 'on' : 'off' })); } catch { /* ignore */ } };
   /** The selector's current pick; drill generators aim at it. */
   let currentPick: Pick | null = null;
   let pendingQ: { title: string; scenario: string; table: TableState } | null = null;
@@ -114,7 +117,11 @@ export function trainerView(): HTMLElement {
   let hand: HandState | null = null;
   let lastDelta = 0;
   let readyAt = 0; // when the current question's buttons unlocked (decision time excludes animation)
-  const decisionMs = () => (readyAt ? Math.round(performance.now() - readyAt) : null);
+  const decisionMs = () => (readyAt ? Math.round((clickAt || performance.now()) - readyAt) : null); // the confidence prompt is excluded
+  let clickAt = 0;
+  let pendingConfidence: 1 | 2 | 3 | undefined;
+  let pendingWhy: DecisionRecord['why'];
+  let lastWhyQ: WhyQuestion | null = null;
   const actionsOf = (opts: Option[]): ActionRecord[] => opts.map((o) => ({ label: o.label, kind: o.kind, freq: Number.isFinite(o.freq) ? o.freq : null, ev: Number.isFinite(o.ev) ? o.ev : null }));
   /** Records a learning-engine decision; never lets a capture bug break the drill. */
   const capture = (build: () => Parameters<typeof buildDecision>[0]) => {
@@ -141,6 +148,11 @@ export function trainerView(): HTMLElement {
 
   const feedbackSel = h('select', { 'aria-label': 'Feedback detail', title: 'How much feedback to show after each answer', onchange: (e: Event) => { feedbackLevel = (e.target as HTMLSelectElement).value as DetailLevel; savePrefs(); } },
     ...([['short', 'Feedback: short'], ['standard', 'Feedback: standard'], ['full', 'Feedback: full']] as const).map(([v, l]) => h('option', { value: v, selected: feedbackLevel === v }, l)));
+
+  const toggle = (label: string, title: string, get: () => boolean, set: (v: boolean) => void) => h('label', { class: 'toggle', title },
+    h('input', { type: 'checkbox', checked: get(), onchange: (e: Event) => { set((e.target as HTMLInputElement).checked); savePrefs(); } }), ' ' + label);
+  const confToggle = toggle('Rate confidence', 'Say how sure you are before seeing the answer', () => confidenceOn, (v) => { confidenceOn = v; });
+  const whyToggle = toggle('Why questions', 'Sometimes answer why before you act (postflop)', () => whyOn, (v) => { whyOn = v; });
 
   function renderMode() {
     clear(modeSeg, ...MODES.map(([m, label, title]) => h('button', { class: mode === m ? 'on' : '', title, onclick: () => { mode = m; savePrefs(); renderMode(); next(); } }, label)));
@@ -280,6 +292,8 @@ export function trainerView(): HTMLElement {
   /** Selection metadata stored on the decision record. */
   const selection = () => (currentPick ? { concept: currentPick.concept, classId: currentPick.entry.id, bucket: currentPick.bucket, reason: currentPick.reason } : undefined);
   const variationFields = () => ({
+    ...(pendingConfidence ? { confidence: pendingConfidence } : {}),
+    ...(pendingWhy ? { why: pendingWhy } : {}),
     ...(served ? { variation: served.kind, ...(served.of ? { variationOf: served.of } : {}) } : {}),
     ...(mode === 'assessment' && assess ? { source: 'assessment' as const, assessmentId: assess.id } : {}),
   });
@@ -671,9 +685,30 @@ export function trainerView(): HTMLElement {
         frames.push(postflopTable(after, hero, heroCards, line.slice(0, j + 1), { justActed: actor, toAct: after.kind === 'action' ? seatOf(after.player) : undefined }));
       }
     }
+    // predict, then explain: about 1 in 6 adaptive / concept decisions, only when the truth is unambiguous
+    let why: WhyQuestion | null = null;
+    if (whyOn && !full && (mode === 'adaptive' || mode === 'concept') && Math.random() < 1 / 6) {
+      try {
+        const heroR = emptyRange(); heroR[k] = 1;
+        const heroRange = emptyRange(), villRange = emptyRange();
+        v.hands[hero].forEach((kk, j) => { heroRange[kk] = v.reach[hero][j]; });
+        v.hands[1 - hero].forEach((kk, j) => { villRange[kk] = v.reach[1 - hero][j]; });
+        const [he, re] = await Promise.all([
+          equityClient.request<EquityResult>({ type: 'equity', ranges: [heroR, villRange], board: v.board, dead: [] }),
+          equityClient.request<EquityResult>({ type: 'equity', ranges: [heroRange, villRange], board: v.board, dead: [] }),
+        ]);
+        const strat = v.actions.map((_, ai) => v.strategy!.subarray(ai * n, (ai + 1) * n));
+        const clsOf = v.hands[hero].map((kk) => { const [a, b] = classOfCombo(kk); return a * 13 + b; });
+        why = whyQuestion({
+          spot: { facingBb: facing, potOdds: facing > 0 ? facing / (v.pot + facing) : null, heroEquity: Number.isFinite(he.equity[0]) ? he.equity[0] : null,
+            rangeEquity: [re.equity[0], re.equity[1]], comboVsClass: comboVsClass(strat, v.reach[hero], clsOf, hi) },
+          actions: options.map((o) => ({ label: o.label, kind: o.kind, freq: o.freq })),
+        }, currentPick?.concept);
+      } catch { why = null; }
+    }
     renderQuestion(`${street} · you are ${seatOf(hero)} (${PLAYER(hero)}) · pot ${fmt(v.pot, 2)} bb`,
       line.length ? line.join(' → ') : `Start of the ${street.toLowerCase()}.`,
-      postflopTable(v, hero, heroCards, line, {}), options, answer, review, prompt, frames);
+      postflopTable(v, hero, heroCards, line, {}), options, answer, review, prompt, frames, why);
   }
 
   // ------------------------------------------------------- full hands
@@ -838,21 +873,53 @@ export function trainerView(): HTMLElement {
    */
   function renderQuestion(title: string, scenario: string, table: TableState,
     options: { label: string; color: string }[], answer: (i: number) => void, review: boolean,
-    prompt?: (string | Node)[], frames: TableState[] = []) {
-    const buttons = h('div', { class: 'actions big' }, ...options.map((o, i) => h('button', { class: 'act', style: `--c:${o.color}`, onclick: () => answer(i) },
+    prompt?: (string | Node)[], frames: TableState[] = [], why: WhyQuestion | null = null) {
+    pendingConfidence = undefined; pendingWhy = undefined; lastWhyQ = why; clickAt = 0;
+    const metaOn = mode !== 'assessment' && mode !== 'random' && !hand; // never in assessment; off in Random and full hands
+    // after the click: optional confidence rating (one key press, skippable), then grade
+    const choose = (i: number) => {
+      if (clickAt) return;
+      clickAt = performance.now();
+      if (!metaOn || !confidenceOn) { answer(i); return; }
+      buttons.querySelectorAll('button').forEach((b, k) => { b.disabled = true; if (k === i) b.classList.add('chosen'); });
+      const done = (c?: 1 | 2 | 3) => { pendingConfidence = c; answer(i); };
+      const res = stage.querySelector('.q-result') as HTMLElement;
+      clear(res, h('div', { class: 'confidence-prompt' }, h('span', null, 'How sure are you?'),
+        ...([1, 2, 3] as const).map((c) => h('button', { class: 'ghost sm', onclick: () => done(c) }, CONFIDENCE_LABEL[c], ' ', h('kbd', null, 'QWE'[c - 1]))),
+        h('button', { class: 'ghost sm', onclick: () => done() }, 'Skip ', h('kbd', null, '⏎'))));
+      keyHandler = (e) => {
+        const k = 'qwe'.indexOf(e.key.toLowerCase());
+        if (k >= 0) done((k + 1) as 1 | 2 | 3); else if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); done(); }
+      };
+    };
+    const buttons = h('div', { class: 'actions big' }, ...options.map((o, i) => h('button', { class: 'act', style: `--c:${o.color}`, onclick: () => choose(i) },
       h('span', null, o.label), h('kbd', null, String(i + 1)))));
     const tableWrap = h('div', { class: 'table-wrap' });
     pendingQ = { title, scenario, table };
     const token = ++questionSeq;
     readyAt = 0;
+    const unlock = () => {
+      buttons.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+      promptEl.classList.add('live');
+      readyAt = performance.now();
+      keyHandler = (e) => { const i = Number(e.key) - 1; if (i >= 0 && i < options.length) choose(i); };
+    };
     const ready = () => {
       if (token !== questionSeq) return;
       tableWrap.replaceChildren(renderTable(table));
       tableWrap.onclick = null;
-      buttons.querySelectorAll('button').forEach((b) => { b.disabled = false; });
-      promptEl.classList.add('live');
-      readyAt = performance.now();
-      keyHandler = (e) => { const i = Number(e.key) - 1; if (i >= 0 && i < options.length) answer(i); };
+      if (!why) { unlock(); return; }
+      // predict, then explain: answer the "why" first; the action buttons unlock afterwards
+      buttons.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+      const res = stage.querySelector('.q-result') as HTMLElement;
+      const pickWhy = (k?: number) => {
+        if (k !== undefined) pendingWhy = { template: why.template, concept: why.concept, answer: k, truth: why.truth, correct: k === why.truth };
+        clear(res); unlock();
+      };
+      clear(res, h('div', { class: 'why-question' }, h('b', null, 'First: '), why.text, ' ',
+        ...why.options.map((o, k) => h('button', { class: 'ghost sm', onclick: () => pickWhy(k) }, o, ' ', h('kbd', null, 'AB'[k]))),
+        h('button', { class: 'ghost sm', onclick: () => pickWhy() }, 'Skip')));
+      keyHandler = (e) => { const k = 'ab'.indexOf(e.key.toLowerCase()); if (k >= 0 && k < why.options.length) pickWhy(k); else if (e.key === 'Escape') pickWhy(); };
     };
     const promptEl = h('div', { class: 'q-prompt' }, ...(prompt ?? [scenario]));
     // The review badge always takes its slot (hidden when unused) so the table never shifts.
@@ -964,6 +1031,10 @@ export function trainerView(): HTMLElement {
     if (level !== 'short' || fb.why.length) parts.push(h('h4', null, 'Concepts'), h('ul', { class: 'explain' }, ...(level === 'short' ? fb.why.slice(0, 1) : fb.why).map((l) => h('li', null, l))));
     if (level !== 'short' && fb.flips.length) parts.push(h('h4', null, 'What would change it'), h('ul', { class: 'explain' }, ...fb.flips.map((l) => h('li', null, l))));
     if (level === 'full') parts.push(h('p', { class: 'muted' }, fb.mix));
+    if (d.why && lastWhyQ && lastWhyQ.template === d.why.template) {
+      const note = whyNote(lastWhyQ, d.why.correct, d.grade === 'optimal' || d.grade === 'acceptable');
+      parts.unshift(h('p', { class: d.why.correct ? 'why-ok' : 'warn' }, `Why: ${d.why.correct ? 'right' : 'not quite'}: ${lastWhyQ.explain}`), ...(note ? [h('p', { class: 'muted' }, note)] : []));
+    }
     // recurring patterns: after the answer only, at most once per 20 decisions per pattern
     const settings = prof.settings as { patternsShown?: Record<string, number> };
     const count = prof.decisions.filter((x) => x.source === 'training').length;
@@ -1004,7 +1075,7 @@ export function trainerView(): HTMLElement {
   renderMode(); next(); renderStats();
   return h('section', { class: 'view trainer' },
     h('div', { class: 'panel' }, h('div', { class: 'row wrap' }, modeSeg, h('span', { class: 'spacer' }), animToggle),
-      h('div', { class: 'row wrap filters' }, drillSel, formatSel, conceptSel, feedbackSel, spotFilter, pfPresetSel, newSpotBtn, fullToggle), stage),
+      h('div', { class: 'row wrap filters' }, drillSel, formatSel, conceptSel, feedbackSel, confToggle, whyToggle, spotFilter, pfPresetSel, newSpotBtn, fullToggle), stage),
     statsEl);
 }
 
