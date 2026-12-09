@@ -12,6 +12,36 @@ export interface LearningConfig {
   leaks: LeakConfig;
   mastery: MasteryConfig;
   schedule: ScheduleConfig;
+  selection: SelectionConfig;
+}
+
+export type Bucket = 'weak' | 'partial' | 'new' | 'mastered' | 'challenge';
+export type BucketWeights = Record<Bucket, number>;
+
+/** Two-stage weighted selection (issue #21). */
+export interface SelectionConfig {
+  buckets: BucketWeights;
+  /** Stage-2 priority weights. */
+  priority: { severity: number; errorRate: number; mastery: number; overdue: number; importance: number; novelty: number };
+  temperature: number;
+  /** Max share of one concept in the last `window` picks. */
+  maxConceptShare: number;
+  window: number;
+  maxRun: number;
+  noRepeatKey: number;
+  noRepeatFamily: number;
+  /** A concept unseen for this many picks is served next. */
+  starveAfter: number;
+  coverageBonus: number;
+  /** Pulls the bucket draw back toward the configured mix (0 = none). */
+  mixCorrection: number;
+  /** Recent decisions per concept used for severity / error rate / recent major mistakes. */
+  recent: number;
+  weakMastery: number;
+  masteredAbove: number;
+  newConfidence: number;
+  /** EMA rate for adapting bucket weights between sessions. */
+  adaptRate: number;
 }
 
 /** Spaced repetition by concept (issue #20). */
@@ -128,11 +158,17 @@ export const DEFAULTS: LearningConfig = {
     handSteps: [[3, 7], [10, 20], [30, 50]], daySteps: [1, 3, 7, 14, 30, 60, 90],
     easeStart: 2.3, easeMin: 1.3, easeMax: 2.8, mixedWindow: 3, mixedFreq: 0.2, historySize: 20,
   },
+  selection: {
+    buckets: { weak: 0.4, partial: 0.25, new: 0.2, mastered: 0.1, challenge: 0.05 },
+    priority: { severity: 0.3, errorRate: 0.2, mastery: 0.15, overdue: 0.15, importance: 0.1, novelty: 0.1 },
+    temperature: 0.35, maxConceptShare: 0.25, window: 20, maxRun: 2, noRepeatKey: 50, noRepeatFamily: 8, starveAfter: 40,
+    coverageBonus: 0.1, mixCorrection: 10, recent: 20, weakMastery: 40, masteredAbove: 80, newConfidence: 0.4, adaptRate: 0.3,
+  },
 };
 
 /** Fills gaps from DEFAULTS and clamps numbers to sane ranges. */
-export type LearningConfigInput = Partial<Omit<LearningConfig, 'tagger' | 'grading' | 'leaks' | 'mastery' | 'schedule'>> & {
-  tagger?: Partial<TaggerConfig>; grading?: Partial<GradingConfig>; leaks?: Partial<LeakConfig>; mastery?: Partial<MasteryConfig>; schedule?: Partial<ScheduleConfig>;
+export type LearningConfigInput = Partial<Omit<LearningConfig, 'tagger' | 'grading' | 'leaks' | 'mastery' | 'schedule' | 'selection'>> & {
+  tagger?: Partial<TaggerConfig>; grading?: Partial<GradingConfig>; leaks?: Partial<LeakConfig>; mastery?: Partial<MasteryConfig>; schedule?: Partial<ScheduleConfig>; selection?: Partial<SelectionConfig>;
 };
 
 export function resolveConfig(partial: LearningConfigInput = {}): LearningConfig {
@@ -140,6 +176,7 @@ export function resolveConfig(partial: LearningConfigInput = {}): LearningConfig
     ...DEFAULTS, ...partial, tagger: { ...DEFAULTS.tagger, ...partial.tagger }, grading: { ...DEFAULTS.grading, ...partial.grading }, leaks: { ...DEFAULTS.leaks, ...partial.leaks },
     mastery: { ...DEFAULTS.mastery, ...partial.mastery },
     schedule: { ...DEFAULTS.schedule, ...partial.schedule },
+    selection: { ...DEFAULTS.selection, ...partial.selection },
   };
   const clamp = (x: unknown, lo: number, hi: number, d: number) => (typeof x === 'number' && Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d);
   c.maxDecisions = Math.round(clamp(c.maxDecisions, 100, 10_000, DEFAULTS.maxDecisions));

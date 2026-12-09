@@ -5,6 +5,10 @@ import { test, expect } from '@playwright/test';
 let errors = [];
 test.beforeEach(async ({ page }) => {
   errors = [];
+  // start on preflop drills (adaptive mode) unless a test picks something else; kept across reloads
+  await page.addInitScript(() => {
+    if (!localStorage.getItem('opengecko.trainer.v1')) localStorage.setItem('opengecko.trainer.v1', JSON.stringify({ mode: 'adaptive', drill: 'preflop' }));
+  });
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
 });
@@ -22,7 +26,8 @@ test('trainer is the start page and shows the table', async ({ page }) => {
 test('postflop drill solves a random river and deals a hand', async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto('/');
-  await page.getByRole('button', { name: 'Postflop drills' }).click();
+  await page.getByRole('button', { name: 'Random', exact: true }).click();
+  await page.getByLabel('Drill').selectOption('postflop');
   await page.getByRole('button', { name: /Random river/ }).click();
   await expect(page.locator('.trainer .poker-table .tcard')).toHaveCount(7, { timeout: 60_000 });
   await page.locator('.drill .act').first().click();
@@ -40,7 +45,8 @@ test('postflop drill solves a random river and deals a hand', async ({ page }) =
 test('full-hand mode plays a hand to the end', async ({ page }) => {
   test.setTimeout(120_000);
   await page.goto('/');
-  await page.getByRole('button', { name: 'Postflop drills' }).click();
+  await page.getByRole('button', { name: 'Random', exact: true }).click();
+  await page.getByLabel('Drill').selectOption('postflop');
   await page.getByRole('button', { name: /Random river/ }).click();
   await expect(page.locator('.trainer .poker-table .tcard')).toHaveCount(7, { timeout: 60_000 });
   await page.getByLabel('Play full hands').check();
@@ -86,6 +92,10 @@ test('preflop drill grades an answer', async ({ page }) => {
   await page.locator('.drill .act').first().click();
   await expect(page.locator('.verdict')).toBeVisible();
   await expect(page.locator('.stats')).toContainText('Hands');
+  // adaptive mode: the selector's pick is stored on the decision; the review badge stays hidden
+  await expect(page.locator('.review-badge')).toHaveClass(/slot-hidden/);
+  const sel = await page.evaluate(() => JSON.parse(localStorage.getItem('opengecko.learning.v1')).decisions.at(-1).selection);
+  expect(sel).toMatchObject({ bucket: expect.any(String), classId: expect.stringMatching(/^pre:/) });
 });
 
 test('history saves drills and replays them after a reload', async ({ page }) => {
@@ -101,7 +111,7 @@ test('history saves drills and replays them after a reload', async ({ page }) =>
 
 test('push/fold drill grades an ICM decision and compares ranges', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Push/fold (ICM)' }).click();
+  await page.getByLabel('Drill').selectOption('pushfold');
   await expect(page.locator('.q-prompt')).toContainText('your action', { timeout: 30_000 });
   await page.locator('.drill .act').first().click();
   await expect(page.locator('.verdict')).toBeVisible();

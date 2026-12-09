@@ -4,7 +4,10 @@ import { appendDecision, loadProfile, patchDecision, priorEncounters, serializeP
 import { learningLog } from '../learning/log';
 import { retag } from '../learning/tagger';
 import { refreshDecision } from '../learning/capture';
-import { detectLeaks } from '../learning/leaks';
+import { detectLeaks, type Leak } from '../learning/leaks';
+import { adaptWeights } from '../learning/select';
+import { DEFAULTS, type BucketWeights } from '../learning/config';
+import { isMissGrade } from '../learning/grading';
 import { computeAllMastery } from '../learning/mastery';
 import { dueItems, migrateReviewQueue, onDecision } from '../learning/scheduler';
 import { CLASS_COMBOS, classOfCombo, className } from '../engine/cards';
@@ -112,4 +115,27 @@ export const encountersOf = (familyKey: string) => priorEncounters(profile, fami
 export function masterySnapshot(now = Date.now()) {
   const leaks = detectLeaks(profile.decisions);
   return { leaks, mastery: computeAllMastery(profile.decisions, { now, leaks }) };
+}
+
+/**
+ * Bucket weights for the selector, adapted once per session from the previous session
+ * (mean mastery and error rate; see adaptWeights).
+ */
+export function selectionWeights(leaks?: Leak[]): BucketWeights {
+  const s = profile.settings as { bucketWeights?: BucketWeights; weightsSession?: string };
+  if (s.weightsSession === sessionId && s.bucketWeights) return s.bucketWeights;
+  const current = s.bucketWeights ?? DEFAULTS.selection.buckets;
+  const prevId = [...profile.decisions].reverse().find((d) => d.sessionId !== sessionId && !d.migrated)?.sessionId;
+  const prev = prevId ? profile.decisions.filter((d) => d.sessionId === prevId && d.grade && d.grade !== 'unscorable') : [];
+  let next = current;
+  if (prev.length >= 10) {
+    const m = [...computeAllMastery(profile.decisions, { now: Date.now(), leaks }).values()].map((x) => x.score);
+    const meanMastery = m.length ? m.reduce((a, b) => a + b, 0) / m.length : 50;
+    const errorRate = prev.filter((d) => isMissGrade(d.grade!)).length / prev.length;
+    next = adaptWeights(current, { meanMastery, errorRate });
+    learningLog.emit('select.weights', { meanMastery, errorRate, weights: next });
+  }
+  s.bucketWeights = next;
+  s.weightsSession = sessionId;
+  return next;
 }

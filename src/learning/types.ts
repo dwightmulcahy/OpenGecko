@@ -79,6 +79,8 @@ export interface DecisionRecord {
   evApprox?: true;
   legacyGrade: LegacyGrade;
   concepts: ConceptTag[];
+  /** What the selector was aiming at when it served this decision (issue #21). */
+  selection?: { concept: string; classId: string; bucket: 'weak' | 'partial' | 'new' | 'mastered' | 'challenge' | 'mode'; reason: string };
   /** Tagger version that produced `concepts` (records are re-tagged when it changes). */
   taggerVersion?: number;
   /** Milliseconds from the buttons unlocking to the click (animation excluded). */
