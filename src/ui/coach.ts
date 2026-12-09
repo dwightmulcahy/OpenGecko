@@ -99,26 +99,3 @@ export function rate(grade: Grade): { rating: Rating; delta: number } {
 }
 
 export function resetRating() { setStoredRating(null); }
-
-// ------------------------------------------------------------ review queue
-/** Misplayed spots come back after a few hands until you get them right. */
-export class ReviewQueue<T> {
-  private items: { item: T; due: number }[] = [];
-  private clock = 0;
-  constructor(private key?: string) {
-    if (key) try { const s = JSON.parse(localStorage.getItem(key) || '[]'); if (Array.isArray(s)) this.items = s.map((x) => ({ ...x, due: 2 })); } catch { /* none */ }
-  }
-  private save() { if (this.key) try { localStorage.setItem(this.key, JSON.stringify(this.items.slice(-100))); } catch { /* ignore */ } }
-  tick() { this.clock++; }
-  add(item: T, delay = 3) { this.items.push({ item, due: this.clock + delay }); this.save(); }
-  /** Returns a due item (removing it) or null. */
-  take(filter: (t: T) => boolean = () => true): T | null {
-    const i = this.items.findIndex((x) => x.due <= this.clock && filter(x.item));
-    if (i < 0) return null;
-    const [x] = this.items.splice(i, 1);
-    this.save();
-    return x.item;
-  }
-  count(filter: (t: T) => boolean = () => true) { return this.items.filter((x) => filter(x.item)).length; }
-  clear() { this.items = []; this.save(); }
-}

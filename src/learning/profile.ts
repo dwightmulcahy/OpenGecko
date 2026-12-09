@@ -69,7 +69,9 @@ export function loadProfile(raw: unknown, legacy?: unknown, now = Date.now(), lo
   const p = raw as Partial<LearningProfile> | null;
   if (p && typeof p === 'object' && p.v === PROFILE_VERSION && Array.isArray(p.decisions)) {
     return { v: 1, createdAt: typeof p.createdAt === 'number' ? p.createdAt : now, decisions: p.decisions.filter((d) => d && typeof d.id === 'string'),
-      archivedCount: typeof p.archivedCount === 'number' ? p.archivedCount : 0, settings: p.settings && typeof p.settings === 'object' ? p.settings : {} };
+      archivedCount: typeof p.archivedCount === 'number' ? p.archivedCount : 0, settings: p.settings && typeof p.settings === 'object' ? p.settings : {},
+      ...(typeof p.handClock === 'number' ? { handClock: p.handClock } : {}),
+      ...(Array.isArray(p.schedule) ? { schedule: p.schedule.filter((it) => it && typeof it.key === 'string' && typeof it.step === 'number') } : {}) };
   }
   if (raw !== undefined && raw !== null) log.emit('profile.reset', { reason: 'unreadable or unknown version' });
   const fresh = createProfile(now);

@@ -6,11 +6,14 @@ import { retag } from '../learning/tagger';
 import { refreshDecision } from '../learning/capture';
 import { detectLeaks } from '../learning/leaks';
 import { computeAllMastery } from '../learning/mastery';
+import { dueItems, migrateReviewQueue, onDecision } from '../learning/scheduler';
+import { CLASS_COMBOS, classOfCombo, className } from '../engine/cards';
 import type { DecisionRecord, LearningProfile } from '../learning/types';
 import type { ProgressMode } from './store';
 
 const KEY = 'opengecko.learning.v1';
 const LEGACY_STATS = 'opengecko.stats.v1';
+const LEGACY_REVIEW = 'opengecko.review.preflop.v1';
 
 let mode: ProgressMode = 'local';
 let profile: LearningProfile = readStorage('local');
@@ -24,7 +27,28 @@ function storageFor(m: ProgressMode): Storage | null {
 function readStorage(m: ProgressMode): LearningProfile {
   const st = storageFor(m);
   const parse = (k: string) => { try { const v = st?.getItem(k); return v ? JSON.parse(v) : null; } catch { return null; } };
-  return retagAll(loadProfile(parse(KEY), parse(LEGACY_STATS)));
+  const p = retagAll(loadProfile(parse(KEY), parse(LEGACY_STATS)));
+  const old = parse(LEGACY_REVIEW);
+  if (old) {
+    const n = migrateReviewQueue(p, old, preflopReviewFamily, Date.now());
+    if (n) learningLog.emit('schedule.migrated', { items: n });
+    try { st?.removeItem(LEGACY_REVIEW); st?.setItem(KEY, serializeProfile(p)); } catch { /* ignore */ }
+  }
+  return p;
+}
+
+/** Main concept and family of a preflop chart spot + combo (matches the trainer's capture). */
+export function preflopReviewFamily(x: { spotId: string; combo: number }) {
+  const [r, c] = classOfCombo(x.combo);
+  const id = x.spotId;
+  const concept = id.startsWith('rfi-') ? 'pf.open_range' : /^(bb|sb)-vs-/.test(id) ? 'pf.blind_defense' : 'pf.call_vs_open';
+  return { concept, familyKey: `preflop:${id}:${className(r, c)}` };
+}
+
+/** Combos of a class name such as "AKs" (for serving a review with fresh suits). */
+export function combosOfClass(cls: string): number[] {
+  for (let i = 0; i < 169; i++) if (className(Math.floor(i / 13), i % 13) === cls) return CLASS_COMBOS[i];
+  return [];
 }
 
 /** Brings stored tags up to the current tagger version. */
@@ -65,7 +89,15 @@ export function setLearningMode(next: ProgressMode, fromServer?: { profile: unkn
 
 export const getLearningProfile = () => profile;
 export const onLearningChange = (f: () => void) => listeners.add(f);
-export function recordDecision(d: DecisionRecord) { appendDecision(profile, d); persist(); }
+export function recordDecision(d: DecisionRecord) {
+  appendDecision(profile, d);
+  for (const e of onDecision(profile, d, Date.now(), Math.random)) learningLog.emit(`schedule.${e.type}`, { ...e });
+  persist();
+}
+/** Due review items (concept × family), most overdue first. */
+export const dueReviews = (filter?: Parameters<typeof dueItems>[2]) => dueItems(profile, Date.now(), filter);
+export const scheduledCount = () => profile.schedule?.length ?? 0;
+export function clearSchedule() { profile.schedule = []; persist(); }
 export function patchRecordedDecision(id: string, patch: Parameters<typeof patchDecision>[2]) {
   if (patchDecision(profile, id, patch)) {
     const d = profile.decisions.find((x) => x.id === id)!;

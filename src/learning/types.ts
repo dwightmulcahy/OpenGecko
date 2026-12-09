@@ -91,10 +91,41 @@ export interface DecisionRecord {
   migrated?: true;
 }
 
+/** One spaced-repetition item: a (concept, decision family), never a specific hand (issue #20). */
+export interface ReviewItem {
+  key: string;
+  concept: string;
+  familyKey: string;
+  kind: ScenarioKind;
+  /** 0–2 are hand steps, 3+ day steps. */
+  step: number;
+  ease: number;
+  /** Due when the profile's hand clock reaches this (hand steps). */
+  dueHand: number | null;
+  /** Due at this wall time (day steps). */
+  dueAt: number | null;
+  /** Length of the current interval: hands for hand steps, milliseconds for day steps. */
+  interval: number;
+  createdAt: number;
+  reps: number;
+  lapses: number;
+  lastQuality: number | null;
+  lastReviewAt: number | null;
+  /** Buffered qualities of mixed-strategy reviews, applied together. */
+  pending: number[];
+  history: { t: number; hand: number; q: number; step: number; ease: number }[];
+  /** FSRS-ready fields (unused by the v1 scheduler). */
+  stability: number | null;
+  difficulty: number | null;
+}
+
 export interface LearningProfile {
   v: 1;
   createdAt: number;
   decisions: DecisionRecord[];
+  /** Training decisions answered so far (the clock for hand-step reviews). */
+  handClock?: number;
+  schedule?: ReviewItem[];
   /** Decisions dropped by the size cap (their effect is summarised per concept later, #19). */
   archivedCount: number;
   settings: Record<string, unknown>;
