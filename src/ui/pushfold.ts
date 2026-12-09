@@ -22,6 +22,22 @@ export function randomScenario(presetId = ''): PFScenario {
   return { preset, stacks, node };
 }
 
+/**
+ * A fresh scenario in a push/fold family "pushfold:<preset>:<node>:<stack band>" (see learning/capture):
+ * same preset and node, new stacks with the hero's stack in the same band.
+ */
+export function scenarioForFamily(family: string): PFScenario | null {
+  const [, presetId, node, band] = family.split(':');
+  const preset = PF_PRESETS.find((p) => p.id === presetId);
+  if (!preset || !PF_NODES.includes(node as PFNode)) return null;
+  const range: Record<string, [number, number]> = { s: [5, 7], m: [8, 12], l: [13, 18], x: [19, 25] };
+  const [lo, hi] = range[band] ?? [5, 25];
+  const st = () => 5 + Math.round(Math.random() * 20);
+  const stacks: [number, number, number] = [st(), st(), st()];
+  stacks[PF_NODE_INFO[node as PFNode].hero] = lo + Math.round(Math.random() * (hi - lo));
+  return { preset, stacks, node: node as PFNode };
+}
+
 /** Pick a class to drill: half the time one where ICM and chip EV disagree or the strategy mixes. */
 export function pickClass(icmS: Float32Array, chipS: Float32Array): number {
   const interesting: number[] = [];

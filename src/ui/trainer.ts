@@ -12,16 +12,16 @@ import { PLAYER, STREET, actionColor, session } from './session';
 import { addStat, clearStats, getCharts, getStats, onProgressChange, type DrillRecord, type Grade } from './store';
 import { progressNote } from './account';
 import { preflopFrames, preflopTable, renderTable, SEATS, type Seat, type TableState } from './table';
-import { ReviewQueue, explainPostflop, explainPreflop, getRating, rate, resetRating } from './coach';
+import { explainPostflop, explainPreflop, getRating, rate, resetRating } from './coach';
 import { newHandId, saveHand, type HandRecord, type ReplayStep } from './history';
 import { historyView } from './replayView';
 import { PF_NODE_INFO, type PFResult } from '../engine/pushfold';
 import { GRADE_LABEL } from '../learning/grading';
-import { buildDecision, comboVsClass, configHash, nutShare, postflopFamily, pushfoldFamily } from '../learning/capture';
+import { buildDecision, comboVsClass, configHash, familyKey, nutShare, postflopFamily, pushfoldFamily } from '../learning/capture';
 import type { ActionRecord } from '../learning/types';
 import { riskPremium } from '../learning/features';
-import { encountersOf, patchRecordedDecision, recordDecision, sessionId } from './learningStore';
-import { PF_PRESETS, PF_SEATS, explainPushFold, pfFrames, pickClass, randomScenario } from './pushfold';
+import { clearSchedule, combosOfClass, dueReviews, encountersOf, patchRecordedDecision, recordDecision, scheduledCount, sessionId } from './learningStore';
+import { PF_PRESETS, PF_SEATS, explainPushFold, pfFrames, pickClass, randomScenario, scenarioForFamily } from './pushfold';
 
 const GRADE_TEXT: Record<Grade, string> = { perfect: 'Perfect', good: 'Good', inaccuracy: 'Inaccuracy', mistake: 'Mistake' };
 const STREETS = ['Preflop', 'Flop', 'Turn', 'River'] as const;
@@ -34,7 +34,6 @@ function gradeOf(freq: number, maxFreq: number, evLossPct: number | null): Grade
 }
 /** Shover and caller seats for the two-way push/fold calling nodes. */
 const CALL_PAIRS: Partial<Record<string, [number, number]>> = { sbCallVsBtn: [0, 1], bbCallVsBtn: [0, 2], bbCallVsSb: [1, 2] };
-const isMiss = (g: Grade) => g === 'inaccuracy' || g === 'mistake';
 
 const weightedPick = (weights: ArrayLike<number>) => {
   let tot = 0;
@@ -93,8 +92,6 @@ export function trainerView(): HTMLElement {
   const fullToggle = h('label', { class: 'toggle' }, h('input', { type: 'checkbox', onchange: (e: Event) => { fullHand = (e.target as HTMLInputElement).checked; nextPostflop(); } }), ' Play full hands');
   let keyHandler: ((e: KeyboardEvent) => void) | null = null;
 
-  const preQ = new ReviewQueue<{ spotId: string; combo: number }>('opengecko.review.preflop.v1');
-  const postQ = new ReviewQueue<{ tree: string; path: number[]; hero: number; hi: number }>();
   const treeKey = () => (session.config ? `${cardsToString(session.config.board)}|${session.config.startingPot}|${session.config.effectiveStack}` : '');
 
   function renderMode() {
@@ -114,12 +111,15 @@ export function trainerView(): HTMLElement {
 
   // ------------------------------------------------------------ preflop
   function nextPreflop() {
-    preQ.tick();
     const charts = getCharts();
     const filtered = spotFilter.value ? charts[Number(spotFilter.value)] : null;
-    const due = preQ.take((x) => charts.some((s) => s.id === x.spotId) && (!filtered || filtered.id === x.spotId));
+    // a due concept review in this spot family: same spot and hand class, fresh suits
+    const dueFam = dueReviews((it) => it.kind === 'preflop').map((it) => it.familyKey.split(':'))
+      .find(([, id]) => charts.some((s) => s.id === id) && (!filtered || filtered.id === id));
+    const due = !!dueFam;
     let spot: ChartSpot, combo: number;
-    if (due) { spot = charts.find((s) => s.id === due.spotId)!; combo = due.combo; }
+    const classCombos = dueFam ? combosOfClass(dueFam[2]) : [];
+    if (dueFam && classCombos.length) { spot = charts.find((s) => s.id === dueFam[1])!; combo = classCombos[Math.floor(Math.random() * classCombos.length)]; }
     else {
       spot = filtered ?? charts[Math.floor(Math.random() * charts.length)];
       const res0 = resolveSpot(spot);
@@ -146,8 +146,7 @@ export function trainerView(): HTMLElement {
         solver: { engine: 'chart', version: '1', configHash: configHash(spot.id) },
       }));
       const grade = d?.legacyGrade ?? gradeOf(options[i].freq, Math.max(...options.map((o) => o.freq)), null);
-      record({ t: Date.now(), mode: 'preflop', category: spot.name, grade, evLoss: NaN, street: 'Preflop', position: spot.hero, potType: spot.group, review: !!due }, d?.grade === 'unscorable');
-      if (isMiss(grade)) preQ.add({ spotId: spot.id, combo });
+      record({ t: Date.now(), mode: 'preflop', category: spot.name, grade, evLoss: NaN, street: 'Preflop', position: spot.hero, potType: spot.group, review: due }, d?.grade === 'unscorable');
       const g = new RangeGrid();
       g.render((rr, cc) => {
         const ks = CLASS_COMBOS[rr * 13 + cc];
@@ -168,7 +167,7 @@ export function trainerView(): HTMLElement {
         }
         return explainPreflop(className(r, c), spot.hero, spot.villain, options, share, eq);
       })();
-      showResult({ grade, label: d?.grade ? GRADE_LABEL[d.grade] : undefined, options, chosen: i, note: `${className(r, c)} in ${spot.name}`, explain, review: !!due, street: 'Preflop', position: spot.hero,
+      showResult({ grade, label: d?.grade ? GRADE_LABEL[d.grade] : undefined, options, chosen: i, note: `${className(r, c)} in ${spot.name}`, explain, review: due, street: 'Preflop', position: spot.hero,
         extra: h('div', null, h('h4', null, 'Whole range'), h('div', { class: 'grid-wrap small' }, g.el)),
         next: { label: 'Next hand', run: next } });
     };
@@ -177,7 +176,7 @@ export function trainerView(): HTMLElement {
     const prompt = spot.villain
       ? [seatTag(spot.villain, 'villain'), ` opens ${open} bb `, h('span', { class: 'arrow' }, '→'), ' your action in the ', seatTag(spot.hero, 'hero')]
       : ['Folded to you ', h('span', { class: 'arrow' }, '→'), ' your action in the ', seatTag(spot.hero, 'hero')];
-    renderQuestion('6-max · 100bb · ' + spot.name, scenario, table, options, answer, !!due, prompt,
+    renderQuestion('6-max · 100bb · ' + spot.name, scenario, table, options, answer, false, prompt,
       preflopFrames(spot.hero as Seat, heroCards, spot.villain as Seat | undefined, open));
   }
 
@@ -185,7 +184,8 @@ export function trainerView(): HTMLElement {
   async function nextPushFold() {
     hand = null;
     clear(stage, h('p', { class: 'muted' }, 'Solving the push/fold equilibrium…'));
-    const sc = randomScenario(pfPresetSel.value);
+    const dueFam = dueReviews((it) => it.kind === 'pushfold' && (!pfPresetSel.value || it.familyKey.split(':')[1] === pfPresetSel.value))[0]?.familyKey;
+    const sc = (dueFam && scenarioForFamily(dueFam)) || randomScenario(pfPresetSel.value);
     const cfg = { stacks: sc.stacks, payouts: sc.preset.payouts };
     let icmR: PFResult, chipR: PFResult;
     try {
@@ -271,14 +271,10 @@ export function trainerView(): HTMLElement {
     }
     if (fullHand) return startFullHand();
     clear(stage, h('p', { class: 'muted' }, 'Dealing…'));
-    postQ.tick();
-    const due = postQ.take((x) => x.tree === treeKey());
-    if (due) {
-      const v = await node(due.path);
-      const line = await describePath(due.path);
-      return presentDecision(v, due.path, line, due.hero, due.hi, true);
-    }
-    for (let tries = 0; tries < 40; tries++) {
+    // due concept reviews: prefer a decision from one of their families (the exact hand never repeats)
+    const dueFams = new Set(dueReviews((it) => it.kind === 'postflop').map((it) => it.familyKey));
+    let fallback: Parameters<typeof presentDecision> | null = null;
+    for (let tries = 0, found = 0; tries < 40; tries++) {
       const hero = Math.random() < 0.5 ? 0 : 1;
       const path: number[] = [], line: string[] = [];
       let v: NodeView | null = null;
@@ -299,8 +295,12 @@ export function trainerView(): HTMLElement {
       if (!v || v.kind !== 'action' || v.player !== hero) continue;
       const hi = weightedPick(v.reach[hero]);
       if (hi < 0) continue;
-      return presentDecision(v, path, line, hero, hi, false);
+      const fam = familyKey('postflop', postflopFamily(streetOf(v.board)!.toLowerCase(), seatOf(hero), line, v.board));
+      if (dueFams.has(fam)) return presentDecision(v, path, line, hero, hi, true);
+      fallback ??= [v, path, line, hero, hi, false];
+      if (!dueFams.size || ++found >= 12) break;
     }
+    if (fallback) return presentDecision(...fallback);
     clear(stage, h('p', { class: 'err' }, 'Could not find a decision for you in this tree. Try a tree with more betting.'));
   }
 
@@ -336,7 +336,6 @@ export function trainerView(): HTMLElement {
       }));
       const grade = d?.legacyGrade ?? gradeOf(options[i].freq, Math.max(...options.map((o) => o.freq)), lossPct);
       record({ t: Date.now(), mode: 'postflop', category, grade, evLoss: lossPct, street, position: seatOf(hero), potType, review }, d?.grade === 'unscorable');
-      if (isMiss(grade) && !full) postQ.add({ tree: treeKey(), path: [...path], hero, hi });
       if (hand) hand.decisions.push({ grade, loss });
       if (d) void (async () => { // range-vs-range features, filled in after the answer
         try {
@@ -389,7 +388,7 @@ export function trainerView(): HTMLElement {
     }
     renderQuestion(`${street} · you are ${seatOf(hero)} (${PLAYER(hero)}) · pot ${fmt(v.pot, 2)} bb`,
       line.length ? line.join(' → ') : `Start of the ${street.toLowerCase()}.`,
-      postflopTable(v, hero, heroCards, line, {}), options, answer, review, prompt, frames);
+      postflopTable(v, hero, heroCards, line, {}), options, answer, false, prompt, frames);
   }
 
   // ------------------------------------------------------- full hands
@@ -638,7 +637,7 @@ export function trainerView(): HTMLElement {
     const rating = getRating();
     const byStreet = group((r) => r.street), byPos = group((r) => r.position), byPot = group((r) => r.potType), byCat = group((r) => r.category);
     const leaks = [...byCat.entries()].filter(([, rs]) => rs.length >= 3).sort((a, b) => acc(a[1]) - acc(b[1])).slice(0, 6);
-    const reviewDue = preQ.count() + postQ.count((x) => x.tree === treeKey());
+    const reviewDue = scheduledCount();
     const bar = (label: string, rs: DrillRecord[] | undefined) => h('div', { class: 'acc-row' }, h('span', null, label),
       h('div', { class: 'eq-bar' }, h('i', { style: `width:${rs?.length ? acc(rs) * 100 : 0}%;background:${heat(rs?.length ? acc(rs) : NaN, 1)}` })),
       h('b', null, rs?.length ? pct(acc(rs), 0) : '–'), h('span', { class: 'muted' }, rs?.length ? String(rs.length) : ''));
@@ -648,7 +647,7 @@ export function trainerView(): HTMLElement {
         tile('Hands', String(s.length)),
         tile('Accuracy', s.length ? pct(acc(s), 0) : '–'),
         tile('Avg EV loss', Number.isFinite(lossOf(s)) ? fmt(lossOf(s), 2) + '%' : '–')),
-      reviewDue ? h('p', { class: 'note' }, `${reviewDue} missed spot${reviewDue === 1 ? '' : 's'} queued for review; they come back every few hands until you get them right.`) : null,
+      reviewDue ? h('p', { class: 'note' }, `${reviewDue} concept${reviewDue === 1 ? '' : 's'} on your review schedule: they come back in new hands, a few hands later at first and then days apart as you get them right.`) : null,
       h('h4', null, 'Accuracy by street'), ...STREETS.map((st) => bar(st, byStreet.get(st))),
       h('h4', null, 'Position matrix'),
       h('div', { class: 'pos-matrix' }, ...SEATS.map((seat) => {
@@ -661,7 +660,7 @@ export function trainerView(): HTMLElement {
       leaks.length ? h('table', { class: 'combo-table' }, h('tr', null, h('th', null, 'Spot'), h('th', null, 'Hands'), h('th', null, 'Accuracy'), h('th', null, 'EV loss')),
         ...leaks.map(([name, rs]) => h('tr', null, h('td', null, name), h('td', null, String(rs.length)), h('td', null, pct(acc(rs), 0)), h('td', null, Number.isFinite(lossOf(rs)) ? fmt(lossOf(rs), 2) + '%' : '–'))))
         : h('p', { class: 'muted' }, 'Play at least 3 hands in a spot to see your weakest areas.'),
-      s.length ? h('button', { class: 'ghost sm', onclick: () => { clearStats(); resetRating(); preQ.clear(); postQ.clear(); renderStats(); } }, 'Reset progress') : null);
+      s.length ? h('button', { class: 'ghost sm', onclick: () => { clearStats(); resetRating(); clearSchedule(); renderStats(); } }, 'Reset progress') : null);
   }
 
   document.addEventListener('keydown', (e) => {

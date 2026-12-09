@@ -1,19 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseCards } from '../../src/engine/cards';
-import { ReviewQueue, explainPostflop, explainPreflop } from '../../src/ui/coach';
-
-describe('review queue', () => {
-  it('re-serves a missed spot only after the delay', () => {
-    const q = new ReviewQueue<string>();
-    q.add('spot', 2);
-    expect(q.take()).toBeNull();
-    q.tick();
-    expect(q.take()).toBeNull();
-    q.tick();
-    expect(q.take()).toBe('spot');
-    expect(q.count()).toBe(0);
-  });
-});
+import { explainPostflop, explainPreflop } from '../../src/ui/coach';
 
 describe('explanations', () => {
   const base = {

@@ -11,6 +11,24 @@ export interface LearningConfig {
   grading: GradingConfig;
   leaks: LeakConfig;
   mastery: MasteryConfig;
+  schedule: ScheduleConfig;
+}
+
+/** Spaced repetition by concept (issue #20). */
+export interface ScheduleConfig {
+  /** Hand-count steps: [min, max] unrelated training decisions. */
+  handSteps: [number, number][];
+  /** Day steps after the hand steps. */
+  daySteps: number[];
+  easeStart: number;
+  easeMin: number;
+  easeMax: number;
+  /** Mixed-strategy reviews are judged over this many decisions (3–5). */
+  mixedWindow: number;
+  /** Frequency at which a second action makes a spot "mixed". */
+  mixedFreq: number;
+  /** Max history entries kept per item. */
+  historySize: number;
 }
 
 /** Concept mastery (issue #19). */
@@ -106,17 +124,22 @@ export const DEFAULTS: LearningConfig = {
     retentionGapDays: 0.75, retentionPrior: 5, retentionReviewsFor90: 3, transferWeight: 0.25, leakPenalty: 10,
     decayPerPeriod: 0.1, decayPeriodDays: 30, confidenceK: 8,
   },
+  schedule: {
+    handSteps: [[3, 7], [10, 20], [30, 50]], daySteps: [1, 3, 7, 14, 30, 60, 90],
+    easeStart: 2.3, easeMin: 1.3, easeMax: 2.8, mixedWindow: 3, mixedFreq: 0.2, historySize: 20,
+  },
 };
 
 /** Fills gaps from DEFAULTS and clamps numbers to sane ranges. */
-export type LearningConfigInput = Partial<Omit<LearningConfig, 'tagger' | 'grading' | 'leaks' | 'mastery'>> & {
-  tagger?: Partial<TaggerConfig>; grading?: Partial<GradingConfig>; leaks?: Partial<LeakConfig>; mastery?: Partial<MasteryConfig>;
+export type LearningConfigInput = Partial<Omit<LearningConfig, 'tagger' | 'grading' | 'leaks' | 'mastery' | 'schedule'>> & {
+  tagger?: Partial<TaggerConfig>; grading?: Partial<GradingConfig>; leaks?: Partial<LeakConfig>; mastery?: Partial<MasteryConfig>; schedule?: Partial<ScheduleConfig>;
 };
 
 export function resolveConfig(partial: LearningConfigInput = {}): LearningConfig {
   const c = {
     ...DEFAULTS, ...partial, tagger: { ...DEFAULTS.tagger, ...partial.tagger }, grading: { ...DEFAULTS.grading, ...partial.grading }, leaks: { ...DEFAULTS.leaks, ...partial.leaks },
     mastery: { ...DEFAULTS.mastery, ...partial.mastery },
+    schedule: { ...DEFAULTS.schedule, ...partial.schedule },
   };
   const clamp = (x: unknown, lo: number, hi: number, d: number) => (typeof x === 'number' && Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : d);
   c.maxDecisions = Math.round(clamp(c.maxDecisions, 100, 10_000, DEFAULTS.maxDecisions));
