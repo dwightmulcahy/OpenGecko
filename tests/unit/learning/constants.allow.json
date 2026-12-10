@@ -19,5 +19,6 @@
   "sessions.ts": 9,
   "tagger.ts": 65,
   "types.ts": 1,
-  "variation.ts": 34
+  "variation.ts": 34,
+  "varcache.ts": 3
 }

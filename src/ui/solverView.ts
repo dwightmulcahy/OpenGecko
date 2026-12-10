@@ -66,6 +66,7 @@ export function solverView(): HTMLElement {
     try { cfg = readConfig(); } catch (e) { toast((e as Error).message, 'error'); return; }
     solveBtn.disabled = true; stopBtn.disabled = false;
     session.set(false, null, NaN, undefined, 'solver');
+    session.setBusy(true); // background variation solves pause
     status.textContent = 'Building tree…';
     try {
       const built = await solverClient.request({ type: 'build', config: cfg, maxBytes: Number(memLimit.value) * 1e6 });
@@ -85,7 +86,7 @@ export function solverView(): HTMLElement {
     } catch (e) {
       status.textContent = 'Error: ' + (e as Error).message;
       toast((e as Error).message, 'error');
-    } finally { solveBtn.disabled = false; stopBtn.disabled = true; }
+    } finally { solveBtn.disabled = false; stopBtn.disabled = true; session.setBusy(false); }
   }
 
   // ----------------------------------------------------------- browser

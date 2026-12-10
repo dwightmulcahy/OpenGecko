@@ -37,6 +37,16 @@ export class EngineClient {
     return w;
   }
 
+  /** Kills the worker (frees its memory); the next request starts a fresh one. */
+  terminate() {
+    if (!this.worker) return;
+    this.worker.terminate();
+    this.worker = null;
+    const err = new Error('Engine stopped');
+    for (const p of this.pending.values()) p.reject(err);
+    this.pending.clear();
+  }
+
   request<T = any>(msg: DistributiveOmit<WorkerRequest, 'id'>, onProgress?: (p: any) => void): Promise<T> {
     const id = ++this.seq;
     return new Promise<T>((resolve, reject) => {
@@ -48,3 +58,5 @@ export class EngineClient {
 
 export const solverClient = new EngineClient();
 export const equityClient = new EngineClient();
+/** Background solves (issue #22): its own worker, so it never blocks the solver or equity calls. */
+export const backgroundClient = new EngineClient();

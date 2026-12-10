@@ -32,6 +32,10 @@ import { detectLeaks } from '../learning/leaks';
 import { learningLog } from '../learning/log';
 import { CONCEPTS, CONCEPT_BY_ID } from '../learning/concepts';
 import { openSettings } from './settings';
+import { startBackgroundSolver } from './bgSolver';
+import type { SolverConfig } from '../engine/solver';
+import { variationStore } from './varStore';
+import { chooseCached, type CachedDecision } from '../learning/varcache';
 import { postflopEntries, preflopEntries, pushfoldEntries, rangeDrillEntries } from './catalog';
 import { classTruth, frequencyTruth, gradeFrequency, groupBreakdown, scorePaint } from '../learning/rangedrills';
 import { progressView } from './progress';
@@ -278,6 +282,9 @@ export function trainerView(): HTMLElement {
       // postflop needs a solve: offered once a tree is loaded, when asked for, or after a first few hands (then a random river is solved)
       ...(session.solved || drill === 'postflop' || getLearningProfile().decisions.length >= 10
         ? postflopEntries(session.solved && session.config ? session.config.board.length : null) : []),
+      // turn reviews can be served from the background cache even when no turn tree is loaded
+      ...((getLearningProfile().schedule ?? []).some((it) => it.familyKey.startsWith('postflop:turn:')) && !(session.solved && session.config && session.config.board.length <= 4)
+        ? postflopEntries(4).filter((e) => e.street === 'turn') : []),
       ...pushfoldEntries(drill === 'pushfold' ? pfPresetSel.value : ''),
       ...rangeDrillEntries(spot ? [spot] : charts, session.solved && session.config ? { street: streetOf(session.config.board)!.toLowerCase() as Street } : null),
     ];
@@ -285,7 +292,7 @@ export function trainerView(): HTMLElement {
 
   /** Asks the selector what to practise next and hands it to the matching drill generator. */
   function nextSelected(): unknown {
-    served = null;
+    served = null; cachedCtx = null;
     const prof = getLearningProfile(), now = Date.now();
     let m = mode as TrainingMode;
     const leaks = detectLeaks(prof.decisions);
@@ -332,6 +339,14 @@ export function trainerView(): HTMLElement {
     if (p.entry.kind === 'preflop') return nextPreflop();
     if (p.entry.kind === 'pushfold') return nextPushFold();
     if (p.entry.kind === 'range' || p.entry.kind === 'frequency') return nextRangeDrill(p.entry);
+    // a due turn review: served from the background cache once a variation is solved (never blocks)
+    if (p.targetFamily?.startsWith('postflop:turn:')) {
+      return serveCachedTurn(p).then((ok) => (ok ? undefined : postflopFallback(p)));
+    }
+    return postflopFallback(p);
+  }
+
+  function postflopFallback(p: Pick): unknown {
     if (!session.solved) {
       if (mode === 'random' && drill === 'postflop') return nextPostflop(); // explicit postflop drills keep the spot picker
       return loadSpot('river');
@@ -348,6 +363,24 @@ export function trainerView(): HTMLElement {
       noteVariation(item, 'exact', 'same tree');
     }
     return nextPostflop();
+  }
+  /** A cached background-solved decision being shown (issue #22): replaces the loaded tree's context. */
+  let cachedCtx: { config: SolverConfig; positions: [Seat, Seat]; expl: number; key: string; evs: Float32Array[] } | null = null;
+  /** Serves a due turn review from the background cache. False when nothing is cached for the family yet. */
+  async function serveCachedTurn(pk: Pick): Promise<boolean> {
+    if (!pk.targetFamily) return false;
+    let entries: CachedDecision[] = [];
+    try { entries = await variationStore().byFamily(pk.targetFamily); } catch { return false; }
+    const e = chooseCached(entries, new Set(pk.avoidKeys));
+    if (!e) return false;
+    const v = e.view as NodeView, hero = v.player, hi = weightedPick(v.reach[hero]);
+    if (hi < 0) return false;
+    cachedCtx = { config: e.config as SolverConfig, positions: e.positions as [Seat, Seat], expl: e.exploitabilityPct, key: e.configHash, evs: e.evs };
+    const item = getLearningProfile().schedule?.find((it) => it.familyKey === pk.targetFamily && it.concept === pk.concept);
+    noteVariation(item, 'near', `cached turn variation on ${cardsToString(e.board)}`);
+    void variationStore().touch(e.key, Date.now());
+    await presentDecision(v, e.path, e.line, hero, hi, mode === 'review');
+    return true;
   }
   /** Variation served for the current review (stored on the decision). */
   let served: { kind: VariationKind | 'fallback'; of?: string } | null = null;
@@ -610,6 +643,7 @@ export function trainerView(): HTMLElement {
 
   // ----------------------------------------------------------- postflop
   async function nextPostflop() {
+    cachedCtx = null;
     hand = null;
     if (!session.solved) {
       clear(stage, h('div', { class: 'empty' }, h('h3', null, 'Pick a postflop spot'),
@@ -670,7 +704,7 @@ export function trainerView(): HTMLElement {
     const n = v.hands[hero].length;
     const strat = v.actions.map((_, ai) => v.strategy!.subarray(ai * n, (ai + 1) * n));
     const clsOf = v.hands[hero].map((kk) => { const [a, b] = classOfCombo(kk); return a * 13 + b; });
-    const cfg = session.config!;
+    const cfg = (cachedCtx?.config ?? session.config)!;
     const stack = cfg.effectiveStack - Math.max(v.invested[0], v.invested[1]) + cfg.startingPot / 2;
     return holds(concept, {
       kind: 'postflop', facing, spr: v.pot > 0 ? stack / v.pot : null,
@@ -682,12 +716,12 @@ export function trainerView(): HTMLElement {
   async function presentDecision(v: NodeView, path: number[], line: string[], hero: number, hi: number, review: boolean,
     full?: { onDone: (chosen: number) => void }) {
     const n = v.hands[hero].length, k = v.hands[hero][hi], heroCards = comboCards(k);
-    const evs = await solverClient.request<Float32Array[]>({ type: 'actionEVs', path });
+    const evs = cachedCtx ? cachedCtx.evs : await solverClient.request<Float32Array[]>({ type: 'actionEVs', path });
     const options: Option[] = v.actions.map((a, ai) => ({ label: a.label, kind: a.kind, color: actionColor(a.kind, ai, v.actions), freq: v.strategy![ai * n + hi], ev: evs[ai][hi] }));
     const facing = Math.max(0, v.invested[1 - hero] - v.invested[hero]);
     const street = streetOf(v.board)!;
     const category = `${street} · ${PLAYER(hero)} · ${facing ? 'facing a bet' : 'checked to / first in'}`;
-    const cfg = session.config!;
+    const cfg = (cachedCtx?.config ?? session.config)!;
     const spr = cfg.effectiveStack / cfg.startingPot;
     const potType = spr > 8 ? 'Single-raised pot' : spr > 2.5 ? '3-bet pot' : '4-bet+ pot';
 
@@ -700,13 +734,13 @@ export function trainerView(): HTMLElement {
       const heroClass = (() => { const [a, b] = classOfCombo(k); return className(a, b); })();
       const clsOf = v.hands[hero].map((kk) => { const [a, b] = classOfCombo(kk); return a * 13 + b; });
       const d = capture(() => ({
-        kind: 'postflop', sessionId, mode: trainingMode(), selection: selection(), ...variationFields(), key: `${treeKey()}:${path.join('.')}:${hero}:${k}`, family: fam, actions: actionsOf(options), chosen: i,
+        kind: 'postflop', sessionId, mode: trainingMode(), selection: selection(), ...variationFields(), key: `${cachedCtx?.key ?? treeKey()}:${path.join('.')}:${hero}:${k}`, family: fam, actions: actionsOf(options), chosen: i,
         normPot: v.pot,
         spot: { heroPos: posH, villainPos: seatOf(1 - hero), effStackBb: cfg.effectiveStack, potBb: v.pot, spr: spr, board: [...v.board], line: [...line],
           facingBb: facing, heroCards, handClass: heroClass, spotGroup: potType,
           comboVsClass: comboVsClass(v.actions.map((_, ai) => v.strategy!.subarray(ai * n, (ai + 1) * n)), v.reach[hero], clsOf, hi) },
         decisionMs: decisionMs(), priorEncounters: encountersOf(`postflop:${fam.join(':')}`),
-        solver: { engine: 'dcfr', version: '1', configHash: configHash(cfg), ...(Number.isFinite(session.exploitabilityPct) ? { exploitabilityPct: session.exploitabilityPct } : {}) },
+        solver: { engine: 'dcfr', version: '1', configHash: configHash(cfg), ...(Number.isFinite(cachedCtx?.expl ?? session.exploitabilityPct) ? { exploitabilityPct: cachedCtx?.expl ?? session.exploitabilityPct } : {}) },
       }));
       const grade = d?.legacyGrade ?? gradeOf(options[i].freq, Math.max(...options.map((o) => o.freq)), lossPct);
       record({ t: Date.now(), mode: 'postflop', category, grade, evLoss: lossPct, street, position: seatOf(hero), potType, review }, d?.grade === 'unscorable');
@@ -864,7 +898,7 @@ export function trainerView(): HTMLElement {
 
   // --------------------------------------------------------- helpers
   const node = (path: number[]) => solverClient.request<NodeView>({ type: 'node', path });
-  const seatOf = (p: number) => session.positions[p];
+  const seatOf = (p: number) => (cachedCtx?.positions ?? session.positions)[p];
 
   /** Reach-weighted action frequencies of the acting player's whole range. */
   function rangeFreqs(v: NodeView): number[] {
@@ -913,6 +947,7 @@ export function trainerView(): HTMLElement {
     const cfg = presetConfig(preset, board);
     clear(stage, h('div', { class: 'empty' }, h('h3', null, `Solving ${preset.name.split(' · ')[0].toLowerCase()} spot…`), h('p', { class: 'muted solve-progress' }, 'Building tree')));
     session.set(false, null, NaN, undefined, 'trainer');
+    session.setBusy(true);
     try {
       await solverClient.request({ type: 'build', config: cfg, maxBytes: 1.5e9 });
       const res = await solverClient.request({ type: 'solve', maxIter: 300, targetPct: 0.5 }, (pr) => {
@@ -923,12 +958,12 @@ export function trainerView(): HTMLElement {
     } catch (e) {
       toast((e as Error).message, 'error');
       session.set(false, null, NaN, undefined, 'trainer');
-    }
+    } finally { session.setBusy(false); }
     nextPostflop();
   }
 
   function postflopTable(v: NodeView, hero: number, heroCards: number[], line: string[], extra: Partial<TableState>): TableState {
-    const cfg = session.config!, [oopSeat, ipSeat] = session.positions;
+    const cfg = (cachedCtx?.config ?? session.config)!, [oopSeat, ipSeat] = (cachedCtx?.positions ?? session.positions) as [Seat, Seat];
     const heroSeat = hero === 0 ? oopSeat : ipSeat, villSeat = hero === 0 ? ipSeat : oopSeat;
     const base = Math.min(v.invested[0], v.invested[1]);
     const stackOf = (p: number) => cfg.effectiveStack - (v.invested[p] - cfg.startingPot / 2);
@@ -1284,6 +1319,7 @@ export function trainerView(): HTMLElement {
 
   onProgressChange(() => renderStats());
   renderMode(); next(); renderStats();
+  startBackgroundSolver();
   return h('section', { class: 'view trainer' },
     h('div', { class: 'panel' }, h('div', { class: 'row wrap' }, modeSeg, h('span', { class: 'spacer' }), animToggle),
       h('div', { class: 'row wrap filters' }, drillSel, formatSel, conceptSel, settingsBtn, spotFilter, pfPresetSel, newSpotBtn, fullToggle), stage),
