@@ -4,7 +4,7 @@ import { emptyRange } from '../engine/range';
 import type { NodeView } from '../engine/worker';
 import type { EquityResult } from '../engine/equity';
 import { ACTION_COLORS, resolveSpot, type ChartSpot } from '../data/charts';
-import { SPOT_PRESETS, presetConfig } from '../data/spots';
+import { SPOT_PRESETS, isIcmPreset, presetConfig } from '../data/spots';
 import { clear, fmt, h, pct, toast } from './dom';
 import { RangeGrid, heat } from './grid';
 import { equityClient, solverClient } from './client';
@@ -281,7 +281,7 @@ export function trainerView(): HTMLElement {
       ...preflopEntries(spot ? [spot] : charts),
       // postflop needs a solve: offered once a tree is loaded, when asked for, or after a first few hands (then a random river is solved)
       ...(session.solved || drill === 'postflop' || getLearningProfile().decisions.length >= 10
-        ? postflopEntries(session.solved && session.config ? session.config.board.length : null) : []),
+        ? postflopEntries(session.solved && session.config ? session.config.board.length : null, session.solved && session.config ? (session.config.icm ? 'tournament' : 'cash') : format === 'tournament' ? 'tournament' : 'cash') : []),
       // turn reviews can be served from the background cache even when no turn tree is loaded
       ...((getLearningProfile().schedule ?? []).some((it) => it.familyKey.startsWith('postflop:turn:')) && !(session.solved && session.config && session.config.board.length <= 4)
         ? postflopEntries(4).filter((e) => e.street === 'turn') : []),
@@ -698,6 +698,13 @@ export function trainerView(): HTMLElement {
     clear(stage, h('p', { class: 'err' }, 'Could not find a decision for you in this tree. Try a tree with more betting.'));
   }
 
+  /** "Payouts 40/27/19/14 · others 12/35/8 bb" for a tournament tree. */
+  function icmSummary(cfg: SolverConfig): string {
+    const t = cfg.icm!, total = t.payouts.reduce((a, b) => a + b, 0);
+    const others = t.stacks.filter((_, i) => !t.players.includes(i));
+    return `payouts ${t.payouts.map((x) => Math.round((100 * x) / total)).join('/')}${others.length ? ` · others ${others.join('/')} bb` : ''}`;
+  }
+
   /** One graded decision. In full-hand mode `full.onDone` continues the hand with the chosen action. */
   /** Concept predicate on a solved node for the hero's hand (blockers, overcall, SPR guard …). */
   function nodeHolds(concept: string, v: NodeView, hero: number, hi: number, facing: boolean) {
@@ -720,8 +727,10 @@ export function trainerView(): HTMLElement {
     const options: Option[] = v.actions.map((a, ai) => ({ label: a.label, kind: a.kind, color: actionColor(a.kind, ai, v.actions), freq: v.strategy![ai * n + hi], ev: evs[ai][hi] }));
     const facing = Math.max(0, v.invested[1 - hero] - v.invested[hero]);
     const street = streetOf(v.board)!;
-    const category = `${street} · ${PLAYER(hero)} · ${facing ? 'facing a bet' : 'checked to / first in'}`;
     const cfg = (cachedCtx?.config ?? session.config)!;
+    // tournament (ICM) trees grade on prize equity, reported in chip-equivalents
+    const icmText = cfg.icm ? icmSummary(cfg) : '';
+    const category = `${cfg.icm ? 'ICM · ' : ''}${street} · ${PLAYER(hero)} · ${facing ? 'facing a bet' : 'checked to / first in'}`;
     const spr = cfg.effectiveStack / cfg.startingPot;
     const potType = spr > 8 ? 'Single-raised pot' : spr > 2.5 ? '3-bet pot' : '4-bet+ pot';
 
@@ -736,7 +745,7 @@ export function trainerView(): HTMLElement {
       const d = capture(() => ({
         kind: 'postflop', sessionId, mode: trainingMode(), selection: selection(), ...variationFields(), key: `${cachedCtx?.key ?? treeKey()}:${path.join('.')}:${hero}:${k}`, family: fam, actions: actionsOf(options), chosen: i,
         normPot: v.pot,
-        spot: { heroPos: posH, villainPos: seatOf(1 - hero), effStackBb: cfg.effectiveStack, potBb: v.pot, spr: spr, board: [...v.board], line: [...line],
+        spot: { format: cfg.icm ? 'tournament' : 'cash', heroPos: posH, villainPos: seatOf(1 - hero), effStackBb: cfg.effectiveStack, potBb: v.pot, spr: spr, board: [...v.board], line: [...line],
           facingBb: facing, heroCards, handClass: heroClass, spotGroup: potType,
           comboVsClass: comboVsClass(v.actions.map((_, ai) => v.strategy!.subarray(ai * n, (ai + 1) * n)), v.reach[hero], clsOf, hi) },
         decisionMs: decisionMs(), priorEncounters: encountersOf(`postflop:${fam.join(':')}`),
@@ -770,7 +779,8 @@ export function trainerView(): HTMLElement {
           rangeFreqs: tot ? v.actions.map((a, ai) => ({ label: a.label, freq: freqs[ai] / tot })) : undefined });
       })();
       showResult({ grade, label: d?.grade ? GRADE_LABEL[d.grade] : undefined, decisionId: d?.id, options, chosen: i, review, explain, street, position: seatOf(hero),
-        note: `EV loss: ${fmt(loss, 2)} bb (${fmt(lossPct, 2)}% of pot)`,
+        note: cfg.icm ? `$EV loss: ${fmt(loss, 2)} chip-equivalents (${fmt(lossPct, 2)}% of pot) · ${icmText}` : `EV loss: ${fmt(loss, 2)} bb (${fmt(lossPct, 2)}% of pot)`,
+        ...(cfg.icm ? { evLabel: '$EV Δ (chip-equiv.)' } : {}),
         extra: rangeGrid(v, hero, k),
         next: full ? { label: 'Continue hand', run: () => full.onDone(i) } : { label: 'Next hand', run: next } });
     };
@@ -821,8 +831,8 @@ export function trainerView(): HTMLElement {
       const [hr, hc] = classOfCombo(k);
       hintInput = { kind: 'postflop', facingBb: facing, potBb: v.pot, comboVsClass: comboVsClass(strat, v.reach[hero], clsOf, hi), handClass: className(hr, hc) };
     }
-    renderQuestion(`${street} · you are ${seatOf(hero)} (${PLAYER(hero)}) · pot ${fmt(v.pot, 2)} bb`,
-      line.length ? line.join(' → ') : `Start of the ${street.toLowerCase()}.`,
+    renderQuestion(`${street} · you are ${seatOf(hero)} (${PLAYER(hero)}) · pot ${fmt(v.pot, 2)} bb${cfg.icm ? ` · ICM, ${icmText}` : ''}`,
+      (line.length ? line.join(' → ') : `Start of the ${street.toLowerCase()}.`) + (icmText ? ` · ${icmText}` : ''),
       postflopTable(v, hero, heroCards, line, {}), options, answer, review, prompt, frames, why);
   }
 
@@ -937,7 +947,8 @@ export function trainerView(): HTMLElement {
   }
 
   async function loadSpot(which: 'river' | number, riverBoard?: string) {
-    const preset = SPOT_PRESETS()[which === 'river' ? 0 : which];
+    // a random river: the tournament (ICM) preset when the Format filter is set to tournament
+    const preset = which === 'river' ? (format === 'tournament' ? SPOT_PRESETS().find(isIcmPreset)! : SPOT_PRESETS()[0]) : SPOT_PRESETS()[which];
     let board = riverBoard ?? preset.board;
     if (which === 'river' && !riverBoard) {
       const deck = [...Array(52).keys()];

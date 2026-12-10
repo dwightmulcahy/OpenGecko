@@ -6,6 +6,7 @@
  */
 import { COMBO_C1, COMBO_C2, NUM_COMBOS, cardToString } from './cards';
 import { evaluate } from './evaluator';
+import { icm as icmEquity } from './icm';
 import type { Range } from './range';
 
 export type BetSize = { kind: 'pot'; v: number } | { kind: 'mult'; v: number } | { kind: 'allin' };
@@ -22,7 +23,16 @@ export interface SolverConfig {
   raiseCap: number;              // max raises per street (after the first bet)
   /** Add an all-in option when stack-to-pot after a bet would be below this (0 = off). */
   allInThreshold?: number;
+  /**
+   * Tournament context (issue #5): terminal payoffs become ICM prize equity instead of chips.
+   * `stacks` are every player's chips behind at the start of this street (the two in the hand
+   * included), `players` the indexes of [OOP, IP] in it. Values are reported in chip-equivalents
+   * (prize share x total chips / total payouts) so they read like chips; the game is no longer zero-sum.
+   */
+  icm?: IcmContext;
 }
+
+export interface IcmContext { stacks: number[]; payouts: number[]; players: [number, number] }
 
 export function parseSizes(text: string, allowMult: boolean): BetSize[] {
   const out: BetSize[] = [];
@@ -91,6 +101,10 @@ export class PostflopSolver {
   private readonly handsWithCard: Int32Array[][] = [];
   private readonly boardCache = new Map<string, BoardEval>();
   private iteration = 0;
+  /** ICM payoffs, keyed by the two investments (many terminals share them). */
+  private readonly icmCache = new Map<string, number[]>();
+  private icmBase: number[] = [];
+  private icmScale = 1;
   actionNodeCount = 0;
   allocated = false;
 
@@ -119,6 +133,14 @@ export class PostflopSolver {
       this.sameIdx.push(Int32Array.from(this.hands[p], (k) => pos.get(k) ?? -1));
     }
     const half = cfg.startingPot / 2;
+    if (cfg.icm) {
+      const { stacks, payouts, players } = cfg.icm;
+      if (players[0] === players[1] || !(stacks[players[0]] > 0) || !(stacks[players[1]] > 0) || stacks.some((x) => !(x >= 0)) || !payouts.length) throw new Error('Bad ICM context');
+      // chips each of the two had before putting in the starting pot (which they contested equally)
+      this.icmBase = stacks.slice();
+      this.icmBase[players[0]] += half; this.icmBase[players[1]] += half;
+      this.icmScale = this.icmBase.reduce((a, b) => a + b, 0) / payouts.reduce((a, b) => a + b, 0);
+    }
     this.root = this.buildStreet(cfg.board, [half, half], cfg.effectiveStack);
   }
 
@@ -283,6 +305,44 @@ export class PostflopSolver {
   // ------------------------------------------------------------- utilities
   private cardSum = new Float64Array(52);
 
+  /**
+   * ICM payoffs for a terminal, relative to each player's equity before the hand, in chip-equivalents:
+   * [win0, lose0, tie0, win1, lose1, tie1] (ties restore both stacks, so they are 0). "Win" means taking the pot.
+   */
+  private icmPayoffs(inv: [number, number]): number[] {
+    const key = `${inv[0]},${inv[1]}`;
+    let v = this.icmCache.get(key);
+    if (v) return v;
+    const { payouts, players } = this.cfg.icm!;
+    const base = this.icmBase, scale = this.icmScale;
+    const before = icmEquity(base, payouts);
+    const eqWith = (winner: number | null) => {
+      const st = base.slice();
+      const [a, b] = players;
+      st[a] -= inv[0]; st[b] -= inv[1];
+      if (winner === null) { st[a] += inv[0]; st[b] += inv[1]; }
+      else st[players[winner]] += inv[0] + inv[1];
+      return icmEquity(st, payouts);
+    };
+    const w0 = eqWith(0), w1 = eqWith(1), t = eqWith(null);
+    const rel = (eq: number[], p: number) => (eq[players[p]] - before[players[p]]) * scale;
+    v = [rel(w0, 0), rel(w1, 0), rel(t, 0), rel(w1, 1), rel(w0, 1), rel(t, 1)];
+    this.icmCache.set(key, v);
+    return v;
+  }
+
+  /** Values of player p's hands at a fold or showdown terminal (chip EV, or ICM when configured). */
+  private terminalValues(node: FoldNode | ShowdownNode, p: number, reachOpp: Float32Array, out: Float32Array) {
+    if (!this.cfg.icm) {
+      if (node.t === T.Fold) this.foldValues(p, reachOpp, node.folder === p ? -node.invested[p] : node.invested[node.folder], out);
+      else this.showdownValues(p, node, reachOpp, out);
+      return;
+    }
+    const v = this.icmPayoffs(node.invested), win = v[p * 3], lose = v[p * 3 + 1];
+    if (node.t === T.Fold) this.foldValues(p, reachOpp, node.folder === p ? lose : win, out);
+    else this.showdownValues(p, node, reachOpp, out, win, lose);
+  }
+
   private foldValues(p: number, reachOpp: Float32Array, payoff: number, out: Float32Array) {
     const o = 1 - p, cs = this.cardSum;
     cs.fill(0);
@@ -300,11 +360,11 @@ export class PostflopSolver {
     }
   }
 
-  private showdownValues(p: number, node: ShowdownNode, reachOpp: Float32Array, out: Float32Array) {
+  /** Showdown values: win x (weaker opponent hands) + lose x (stronger); ties are 0 (each takes back what it put in). */
+  private showdownValues(p: number, node: ShowdownNode, reachOpp: Float32Array, out: Float32Array, win = node.invested[p], lose = -node.invested[p]) {
     const o = 1 - p, ev = this.boardEval(node.boardKey, node.board);
     const sp = ev.str[p], so = ev.str[o], op = ev.order[p], oo = ev.order[o];
     const pc1 = this.c1[p], pc2 = this.c2[p], oc1 = this.c1[o], oc2 = this.c2[o];
-    const payoff = node.invested[p]; // equal for both at showdown
     const cs = this.cardSum;
     out.fill(0);
     // wins: opponent strictly weaker
@@ -316,7 +376,7 @@ export class PostflopSolver {
         const k = oo[j++], r = reachOpp[k];
         if (r !== 0) { sum += r; cs[oc1[k]] += r; cs[oc2[k]] += r; }
       }
-      out[h] = payoff * (sum - cs[pc1[h]] - cs[pc2[h]]);
+      out[h] = win * (sum - cs[pc1[h]] - cs[pc2[h]]);
     }
     // losses: opponent strictly stronger
     cs.fill(0);
@@ -327,7 +387,7 @@ export class PostflopSolver {
         const k = oo[j--], r = reachOpp[k];
         if (r !== 0) { sum += r; cs[oc1[k]] += r; cs[oc2[k]] += r; }
       }
-      out[h] -= payoff * (sum - cs[pc1[h]] - cs[pc2[h]]);
+      out[h] += lose * (sum - cs[pc1[h]] - cs[pc2[h]]);
     }
   }
 
@@ -365,10 +425,8 @@ export class PostflopSolver {
     }
     switch (node.t) {
       case T.Fold:
-        this.foldValues(p, reachOpp, node.folder === p ? -node.invested[p] : node.invested[node.folder], out);
-        return out;
       case T.Showdown:
-        this.showdownValues(p, node, reachOpp, out);
+        this.terminalValues(node, p, reachOpp, out);
         return out;
       case T.Chance: {
         const o = 1 - p, f = this.chanceFactor(node.board);
@@ -443,10 +501,8 @@ export class PostflopSolver {
     const out = new Float32Array(nP);
     switch (node.t) {
       case T.Fold:
-        this.foldValues(p, reachOpp, node.folder === p ? -node.invested[p] : node.invested[node.folder], out);
-        return out;
       case T.Showdown:
-        this.showdownValues(p, node, reachOpp, out);
+        this.terminalValues(node, p, reachOpp, out);
         return out;
       case T.Chance: {
         const o = 1 - p, f = this.chanceFactor(node.board);
@@ -496,17 +552,32 @@ export class PostflopSolver {
     return s;
   }
 
-  /** Exploitability in chips: mean of the two best-response gains vs the average strategy. */
+  /**
+   * Exploitability in chips (chip-equivalents under ICM): mean over the two players of
+   * (best-response value − value of the average strategy). Under chip EV the game is zero-sum and the
+   * second term cancels; under ICM it doesn't, so each player's gain is measured against its own value.
+   */
   exploitability(): number {
     const norm = this.pairWeight();
     let total = 0;
     for (let p = 0; p < 2; p++) {
-      const v = this.evalPass(this.root, p, this.w0[1 - p], true);
+      const br = this.evalPass(this.root, p, this.w0[1 - p], true), cur = this.evalPass(this.root, p, this.w0[1 - p], false);
       let s = 0;
-      for (let h = 0; h < v.length; h++) s += v[h] * this.w0[p][h];
+      for (let h = 0; h < br.length; h++) s += (br[h] - cur[h]) * this.w0[p][h];
       total += s / norm;
     }
     return total / 2;
+  }
+
+  /** Each player's value of the average strategy at the root, per hand weight (chip-equivalents under ICM). */
+  rootValues(): [number, number] {
+    const norm = this.pairWeight();
+    return [0, 1].map((p) => {
+      const v = this.evalPass(this.root, p, this.w0[1 - p], false);
+      let s = 0;
+      for (let h = 0; h < v.length; h++) s += v[h] * this.w0[p][h];
+      return s / norm;
+    }) as [number, number];
   }
 
   solve(maxIter: number, targetPct: number, onProgress?: (p: SolveProgress) => boolean | void, checkEvery = 10): SolveProgress {
@@ -564,7 +635,7 @@ export class PostflopSolver {
       const compat = new Float32Array(v.length);
       this.foldValues(p, reach[o], 1, compat);
       const e = new Float32Array(v.length).fill(NaN);
-      const inv = node.invested[p];
+      const inv = this.cfg.icm ? 0 : node.invested[p]; // ICM: change in prize equity (chip-equivalents)
       for (let h = 0; h < v.length; h++) if (compat[h] > 1e-9 && reach[p][h] > 0) e[h] = v[h] / compat[h] + inv;
       ev.push(e);
     }
@@ -582,7 +653,8 @@ export class PostflopSolver {
     this.foldValues(p, reach[o], 1, compat);
     return node.children.map((child) => {
       const v = this.evalPass(child, p, reach[o], false);
-      for (let h = 0; h < v.length; h++) v[h] = compat[h] > 1e-9 ? v[h] / compat[h] + node.invested[p] : NaN;
+      const inv = this.cfg.icm ? 0 : node.invested[p];
+      for (let h = 0; h < v.length; h++) v[h] = compat[h] > 1e-9 ? v[h] / compat[h] + inv : NaN;
       return v;
     });
   }

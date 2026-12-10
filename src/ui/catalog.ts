@@ -30,11 +30,11 @@ export function pushfoldEntries(presetFilter = ''): CatalogEntry[] {
 }
 
 /** Postflop entries for the streets the loaded tree reaches (river only when nothing is loaded: a random river gets solved). */
-export function postflopEntries(boardLength: number | null): CatalogEntry[] {
+export function postflopEntries(boardLength: number | null, format: 'cash' | 'tournament' = 'cash'): CatalogEntry[] {
   const streets: Street[] = boardLength === 3 ? ['flop', 'turn', 'river'] : boardLength === 4 ? ['turn', 'river'] : ['river'];
   return streets.flatMap((st) => [
-    { id: `post:${st}:facing`, kind: 'postflop', format: 'cash', street: st, concepts: FACING, difficulty: STREET_DIFF[st] + 0.05, label: `${st} facing a bet` },
-    { id: `post:${st}:first`, kind: 'postflop', format: 'cash', street: st,
+    { id: `post:${st}:facing`, kind: 'postflop', format, street: st, concepts: FACING, difficulty: STREET_DIFF[st] + 0.05, label: `${st} facing a bet` },
+    { id: `post:${st}:first`, kind: 'postflop', format, street: st,
       concepts: [...FIRST, ...(st === 'flop' ? ['post.cbet'] : ['post.turn_river_aggr'])], difficulty: STREET_DIFF[st], label: `${st} checked to / first in` },
   ] as CatalogEntry[]);
 }

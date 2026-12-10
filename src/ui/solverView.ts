@@ -31,6 +31,12 @@ export function solverView(): HTMLElement {
   const iters = h('input', { type: 'number', min: 10, step: 10, value: 300 });
   const target = h('input', { type: 'number', min: 0.05, step: 0.05, value: 0.5 });
   const memLimit = h('input', { type: 'number', min: 100, step: 100, value: 1500 });
+  // tournament (ICM) context: payouts and the other players' stacks; the two in the hand have the eff. stack
+  const icmOn = h('input', { type: 'checkbox', 'aria-label': 'Tournament (ICM)', onchange: () => { icmBox.style.display = icmOn.checked ? '' : 'none'; } }) as HTMLInputElement;
+  const payoutsIn = h('input', { type: 'text', value: '50,30,20', 'aria-label': 'Payouts' }) as HTMLInputElement;
+  const othersIn = h('input', { type: 'text', value: '15', 'aria-label': 'Other stacks (bb)' }) as HTMLInputElement;
+  const icmBox = h('div', { class: 'row wrap', style: 'display:none' },
+    field('Payouts', payoutsIn, 'comma-separated, any units (e.g. 50,30,20)'), field('Other stacks (bb)', othersIn, 'players not in the hand'));
   const exampleSel = h('select', { onchange: () => applyExample(SPOT_PRESETS()[Number(exampleSel.value)]) },
     ...SPOT_PRESETS().map((e, i) => h('option', { value: String(i) }, e.name)));
 
@@ -39,6 +45,8 @@ export function solverView(): HTMLElement {
     board.set(e.board); pot.value = String(e.pot); stack.value = String(e.stack);
     oop.setText(e.oop); ip.setText(e.ip); cap.value = String(e.cap);
     for (const st of ['flop', 'turn', 'river'] as Street[]) sizeInputs[st].forEach((inp, i) => { inp.value = e.sizes[st][i]; });
+    icmOn.checked = !!e.tournament; icmBox.style.display = e.tournament ? '' : 'none';
+    if (e.tournament) { payoutsIn.value = e.tournament.payouts.map((x) => +(x * 100).toFixed(2)).join(','); othersIn.value = e.tournament.others.join(','); }
   }
   applyExample(ex0);
 
@@ -55,9 +63,18 @@ export function solverView(): HTMLElement {
       const [ob, or, ib, ir] = sizeInputs[st].map((i) => i.value);
       sizes[st] = [{ bet: parseSizes(ob, false), raise: parseSizes(or, true) }, { bet: parseSizes(ib, false), raise: parseSizes(ir, true) }];
     }
+    const nums = (t: string) => t.split(/[,\s]+/).filter(Boolean).map(Number);
+    let icm: SolverConfig['icm'];
+    if (icmOn.checked) {
+      const payouts = nums(payoutsIn.value), others = nums(othersIn.value);
+      if (!payouts.length || payouts.some((x) => !(x >= 0)) || !payouts.some((x) => x > 0)) throw new Error('Payouts must be non-negative numbers');
+      if (others.some((x) => !(x > 0))) throw new Error('Other stacks must be positive numbers');
+      const st = Number(stack.value);
+      icm = { stacks: [st, st, ...others], payouts, players: [0, 1] };
+    }
     return {
       board: board.cards, ranges: [oop.value, ip.value], startingPot: Number(pot.value), effectiveStack: Number(stack.value),
-      sizes, raiseCap: Number(cap.value), allInThreshold: Number(allin.value),
+      sizes, raiseCap: Number(cap.value), allInThreshold: Number(allin.value), ...(icm ? { icm } : {}),
     };
   }
 
@@ -132,7 +149,7 @@ export function solverView(): HTMLElement {
     const head = h('div', { class: 'node-head' },
       h('div', { class: 'board' }, ...v.board.map((c) => cardChip(c, 'lg'))),
       h('div', { class: 'pot' }, h('span', { class: 'muted' }, 'Pot '), h('b', null, fmt(v.pot, 2))),
-      ...[0, 1].map((p) => h('div', { class: 'pstat' }, h('b', null, PLAYER(p)), ` ${fmt(totals[p].combos, 1)} combos · EV ${fmt(totals[p].ev, 2)}`)));
+      ...[0, 1].map((p) => h('div', { class: 'pstat' }, h('b', null, PLAYER(p)), ` ${fmt(totals[p].combos, 1)} combos · ${session.config?.icm ? '$EV Δ' : 'EV'} ${fmt(totals[p].ev, 2)}`)));
 
     let body: HTMLElement;
     if (v.kind === 'action') {
@@ -221,6 +238,7 @@ export function solverView(): HTMLElement {
       h('details', { class: 'tree-opts', open: true }, h('summary', null, 'Bet sizes & solver settings'),
         h('p', { class: 'note' }, 'Sizes: % of pot (e.g. "33,75"), "a" for all-in. Raises: "3x" of the bet, or % of pot after calling. Empty = no option.'),
         sizeTable,
+        h('div', { class: 'row wrap' }, field('Tournament (ICM)', icmOn, 'grade on prize equity instead of chips')), icmBox,
         h('div', { class: 'row wrap' }, field('Raise cap / street', cap), field('Add all-in below SPR', allin), field('Max iterations', iters), field('Target exploitability %', target), field('Memory limit MB', memLimit))),
       h('div', { class: 'row' }, solveBtn, stopBtn, progressBar), status),
     h('div', { class: 'panel' }, browser));
