@@ -4,9 +4,10 @@
  * - Players are indexed in action order (0 acts first). Equal stacks, so there are no side pots.
  * - A fold removes a player; the hand ends when one player is left, or goes to showdown when every
  *   live player who is not all-in has acted since the last bet and matched it.
- * - Terminal values use the list of card-compatible hand triples on the board, with each
- *   triple's winners precomputed per set of live players, so card removal between all three
- *   hands is exact. Cost per terminal is O(compatible triples), fine for narrow ranges.
+ * - Terminal values come from a sweep over the hands sorted by strength (issue #52): for each
+ *   hero hand, the opponents' reach over card-disjoint pairs is assembled from running per-card
+ *   sums (inclusion–exclusion), so card removal between all three hands stays exact without
+ *   enumerating hand triples. Cost per terminal is O(n log n)-ish instead of O(n³).
  * - Three-player games aren't two-player zero-sum: CFR gives an approximate equilibrium. We report
  *   each player's best-response gain against the others' average strategies ("exploitability").
  */
@@ -42,16 +43,30 @@ export interface MultiwayProgress { iteration: number; exploitability: [number, 
 
 const popcount = (m: number) => (m & 1) + ((m >> 1) & 1) + ((m >> 2) & 1);
 
+/** Running sums over a set of one opponent's hands: total reach, per card, per combo. */
+interface CSet { S: number; P: Float64Array; d: Float64Array; items: number[] }
+const newSet = (): CSet => ({ S: 0, P: new Float64Array(52), d: new Float64Array(NUM_COMBOS), items: [] });
+function clearSet(st: CSet) { for (const k of st.items) { st.P[COMBO_C1[k]] = 0; st.P[COMBO_C2[k]] = 0; st.d[k] = 0; } st.items.length = 0; st.S = 0; }
+function addSet(st: CSet, combo: number, r: number, _i: number) { st.S += r; st.P[COMBO_C1[combo]] += r; st.P[COMBO_C2[combo]] += r; st.d[combo] += r; st.items.push(combo); }
+/** Pair (X, Y): Q = Σ_card P_X·P_Y (pairs sharing a card; same combo twice), D = Σ_combo d_X·d_Y. Adding to Y uses X's current sums. */
+function pairAdd(pr: { Q: number; D: number }, X: CSet, combo: number, r: number) { pr.Q += r * (X.P[COMBO_C1[combo]] + X.P[COMBO_C2[combo]]); pr.D += r * X.d[combo]; }
+/** Adding to X uses Y's current sums (same update, other side). */
+const pairAddX = pairAdd;
+
 export class MultiwaySolver {
   readonly cfg: MultiwayConfig;
   readonly root: Node;
   readonly hands: Int32Array[] = [];
   readonly w0: Float32Array[] = [];
-  /** Compatible triples: hand indexes per player. */
-  private readonly tri: [Int32Array, Int32Array, Int32Array];
-  /** Winners bitmask per triple, per live mask (lazily). */
-  private readonly winners = new Map<number, Uint8Array>();
   private readonly strength: Int32Array[] = [];
+  /** Hand indexes sorted by strength (ascending), per player. */
+  private readonly ord: Int32Array[] = [];
+  /** touch[p][q][h]: q's hands sharing a card with p's hand h (q ≠ p). */
+  private readonly touch: Int32Array[][][] = [];
+  private readonly sets = Array.from({ length: 6 }, () => newSet());
+  private readonly pairs = Array.from({ length: 5 }, () => ({ Q: 0, D: 0 }));
+  private readonly c = new Float64Array(NUM_COMBOS);
+  private tripleCount = 0;
   private iteration = 0;
   actionNodeCount = 0;
   private allocated = false;
@@ -69,28 +84,29 @@ export class MultiwaySolver {
       this.w0.push(Float32Array.from(ks.map((k) => cfg.ranges[p][k])));
       this.strength.push(Int32Array.from(ks, (k) => evaluate([COMBO_C1[k], COMBO_C2[k], ...cfg.board])));
     }
-    // compatible triples (no shared cards)
-    const a0: number[] = [], a1: number[] = [], a2: number[] = [];
-    const cards = (p: number, i: number) => [COMBO_C1[this.hands[p][i]], COMBO_C2[this.hands[p][i]]];
-    for (let i = 0; i < this.hands[0].length; i++) {
-      const [x1, x2] = cards(0, i);
-      for (let j = 0; j < this.hands[1].length; j++) {
-        const [y1, y2] = cards(1, j);
-        if (y1 === x1 || y1 === x2 || y2 === x1 || y2 === x2) continue;
-        for (let k = 0; k < this.hands[2].length; k++) {
-          const [z1, z2] = cards(2, k);
-          if (z1 === x1 || z1 === x2 || z2 === x1 || z2 === x2 || z1 === y1 || z1 === y2 || z2 === y1 || z2 === y2) continue;
-          a0.push(i); a1.push(j); a2.push(k);
-        }
-      }
+    for (let q = 0; q < 3; q++) this.ord.push(Int32Array.from([...this.hands[q].keys()].sort((x, y) => this.strength[q][x] - this.strength[q][y])));
+    const byCard = this.hands.map((hs) => {
+      const lists: number[][] = Array.from({ length: 52 }, () => []);
+      hs.forEach((k, i) => { lists[COMBO_C1[k]].push(i); lists[COMBO_C2[k]].push(i); });
+      return lists;
+    });
+    for (let q = 0; q < 3; q++) {
+      this.touch.push([0, 1, 2].map((o) => (o === q ? [] : Array.from(this.hands[q], (k) => {
+        const a = byCard[o][COMBO_C1[k]], b = byCard[o][COMBO_C2[k]];
+        return Int32Array.from(new Set([...a, ...b]));
+      }))));
     }
-    if (!a0.length) throw new Error('No card-compatible hand combinations');
-    this.tri = [Int32Array.from(a0), Int32Array.from(a1), Int32Array.from(a2)];
+    // compatible (card-disjoint) triples, counted with unit weights
+    const ones = this.hands.map((hs) => new Float32Array(hs.length).fill(1)), cnt = new Float32Array(this.hands[0].length);
+    this.terminalValues({ t: K.Terminal, live: 1, invested: [0, 0, 0], pot: 1 }, 0, ones, cnt);
+    this.tripleCount = Math.round(cnt.reduce((a, b) => a + b, 0));
+    if (!this.tripleCount) throw new Error('No card-compatible hand combinations');
     const third = cfg.startingPot / 3;
     this.root = this.build(0, [0, 0, 0], [third, third, third], 0b111, 0b111, 0);
   }
 
-  get triples() { return this.tri[0].length; }
+  /** Number of card-compatible hand triples (for display; the solver no longer enumerates them). */
+  get triples() { return this.tripleCount; }
 
   // ------------------------------------------------------------------ tree
   private build(player: number, to: [number, number, number], start: [number, number, number], live: number, pending: number, raises: number): Node {
@@ -153,9 +169,9 @@ export class MultiwaySolver {
     return { t: K.Action, player, actions, children, regrets: null, cumStrat: null, pot, invested, live };
   }
 
-  /** Bytes for regrets + cumulative strategy, plus the triple tables. */
+  /** Bytes for regrets + cumulative strategy. */
   memoryEstimate(): number {
-    let bytes = this.triples * 12 * 1.5;
+    let bytes = 0;
     const walk = (n: Node) => { if (n.t !== K.Action) return; bytes += 8 * n.actions.length * this.hands[n.player].length; n.children.forEach(walk); };
     walk(this.root);
     return bytes;
@@ -173,48 +189,101 @@ export class MultiwaySolver {
   }
 
   // ------------------------------------------------------------- utilities
-  private winnersFor(live: number): Uint8Array {
-    let w = this.winners.get(live);
-    if (w) return w;
-    const n = this.triples, [a0, a1, a2] = this.tri, s = this.strength;
-    w = new Uint8Array(n);
-    for (let t = 0; t < n; t++) {
-      const st = [s[0][a0[t]], s[1][a1[t]], s[2][a2[t]]];
-      let best = -Infinity;
-      for (let q = 0; q < 3; q++) if (live & (1 << q) && st[q] > best) best = st[q];
-      let m = 0;
-      for (let q = 0; q < 3; q++) if (live & (1 << q) && st[q] === best) m |= 1 << q;
-      w[t] = m;
+  /**
+   * Counterfactual value of player p's hands at a terminal: Σ over card-disjoint opponent pairs
+   * (j, k) of reach_o1[j] × reach_o2[k] × p's net chips (share of the pot if p wins − p's investment).
+   */
+  private terminalValues(node: TerminalNode, p: number, reach: Float32Array[], out: Float32Array) {
+    const o1 = (p + 1) % 3, o2 = (p + 2) % 3, ra = reach[o1], rb = reach[o2];
+    const H = this.hands, s = this.strength, n = H[p].length, inv = node.invested[p], pot = node.pot;
+    const [F1, F2, A1, L1, A2, L2] = this.sets, [FF, AA, LA, AL, LL] = this.pairs;
+    for (const st of this.sets) clearSet(st);
+    for (const pr of this.pairs) { pr.Q = 0; pr.D = 0; }
+    // all opponent hands: card-compatible weight C_h for every hero hand
+    for (let j = 0; j < H[o1].length; j++) if (ra[j] > 0) addSet(F1, H[o1][j], ra[j], j);
+    for (let k = 0; k < H[o2].length; k++) if (rb[k] > 0) { pairAdd(FF, F1, H[o2][k], rb[k]); addSet(F2, H[o2][k], rb[k], k); }
+    const t1 = this.touch[p][o1], t2 = this.touch[p][o2], all = () => true;
+    const C = this.c;
+    for (let h = 0; h < n; h++) C[h] = this.disjoint(F1, F2, FF, t1[h], t2[h], all, all, ra, rb, H[o1], H[o2]);
+    const liveP = !!(node.live & (1 << p)), nLive = popcount(node.live);
+    if (nLive === 1 || !liveP) {
+      const u = nLive === 1 && liveP ? pot - inv : -inv;
+      for (let h = 0; h < n; h++) out[h] += u * C[h];
+      return;
     }
-    this.winners.set(live, w);
-    return w;
+    // showdown: sweep hero hands by strength; A = opponent hands strictly weaker, L = weaker or equal
+    const ord = this.ord[p], sp = s[p], s1 = s[o1], s2 = s[o2], ord1 = this.ord[o1], ord2 = this.ord[o2];
+    const live1 = !!(node.live & (1 << o1)), live2 = !!(node.live & (1 << o2));
+    let a1 = 0, l1 = 0, a2 = 0, l2 = 0;
+    for (let g = 0; g < n;) {
+      const sh = sp[ord[g]];
+      // grow the prefix sets (pairs first, so each opponent pair is counted once)
+      if (live1) {
+        for (; a1 < ord1.length && s1[ord1[a1]] < sh; a1++) { const j = ord1[a1]; if (ra[j] > 0) { if (live2) { pairAddX(AA, A2, H[o1][j], ra[j]); pairAddX(AL, L2, H[o1][j], ra[j]); } else pairAddX(AA, F2, H[o1][j], ra[j]); addSet(A1, H[o1][j], ra[j], j); } }
+        for (; l1 < ord1.length && s1[ord1[l1]] <= sh; l1++) { const j = ord1[l1]; if (ra[j] > 0) { if (live2) { pairAddX(LA, A2, H[o1][j], ra[j]); pairAddX(LL, L2, H[o1][j], ra[j]); } else pairAddX(LA, F2, H[o1][j], ra[j]); addSet(L1, H[o1][j], ra[j], j); } }
+      }
+      if (live2) {
+        for (; a2 < ord2.length && s2[ord2[a2]] < sh; a2++) { const k = ord2[a2]; if (rb[k] > 0) { if (live1) { pairAdd(AA, A1, H[o2][k], rb[k]); pairAdd(LA, L1, H[o2][k], rb[k]); } else pairAdd(AA, F1, H[o2][k], rb[k]); addSet(A2, H[o2][k], rb[k], k); } }
+        for (; l2 < ord2.length && s2[ord2[l2]] <= sh; l2++) { const k = ord2[l2]; if (rb[k] > 0) { if (live1) { pairAdd(AL, A1, H[o2][k], rb[k]); pairAdd(LL, L1, H[o2][k], rb[k]); } else pairAdd(LA, F1, H[o2][k], rb[k]); addSet(L2, H[o2][k], rb[k], k); } }
+      }
+      const lt1 = (j: number) => s1[j] < sh, le1 = (j: number) => s1[j] <= sh, lt2 = (k: number) => s2[k] < sh, le2 = (k: number) => s2[k] <= sh;
+      for (; g < n && sp[ord[g]] === sh; g++) {
+        const h = ord[g], x = t1[h], y = t2[h];
+        let win: number;
+        if (live1 && live2) {
+          const waa = this.disjoint(A1, A2, AA, x, y, lt1, lt2, ra, rb, H[o1], H[o2]), wla = this.disjoint(L1, A2, LA, x, y, le1, lt2, ra, rb, H[o1], H[o2]);
+          const wal = this.disjoint(A1, L2, AL, x, y, lt1, le2, ra, rb, H[o1], H[o2]), wll = this.disjoint(L1, L2, LL, x, y, le1, le2, ra, rb, H[o1], H[o2]);
+          win = waa + (wla - waa) / 2 + (wal - waa) / 2 + (wll - wla - wal + waa) / 3;
+        } else if (live1) {
+          const wa = this.disjoint(A1, F2, AA, x, y, lt1, all, ra, rb, H[o1], H[o2]), wl = this.disjoint(L1, F2, LA, x, y, le1, all, ra, rb, H[o1], H[o2]);
+          win = wa + (wl - wa) / 2;
+        } else {
+          const wa = this.disjoint(F1, A2, AA, x, y, all, lt2, ra, rb, H[o1], H[o2]), wl = this.disjoint(F1, L2, LA, x, y, all, le2, ra, rb, H[o1], H[o2]);
+          win = wa + (wl - wa) / 2;
+        }
+        out[h] += pot * win - inv * C[h];
+      }
+    }
   }
 
   /**
-   * Counterfactual value of player p's hands at a terminal: Σ over compatible triples of the two
-   * opponents' reach × p's net chips (share of the pot if p wins − p's investment).
+   * Σ r1[j]·r2[k] over j ∈ X, k ∈ Y with j, k card-disjoint and neither touching the hero's hand.
+   * `x`/`y` are the opponents' hands touching the hero; `inX`/`inY` test set membership.
    */
-  private terminalValues(node: TerminalNode, p: number, reach: Float32Array[], out: Float32Array) {
-    const [a0, a1, a2] = this.tri, idx = [a0, a1, a2];
-    const o1 = (p + 1) % 3, o2 = (p + 2) % 3;
-    const ap = idx[p], ao1 = idx[o1], ao2 = idx[o2], r1 = reach[o1], r2 = reach[o2];
-    const inv = node.invested[p], pot = node.pot, n = this.triples;
-    if (popcount(node.live) === 1) {
-      const u = node.live & (1 << p) ? pot - inv : -inv;
-      for (let t = 0; t < n; t++) out[ap[t]] += r1[ao1[t]] * r2[ao2[t]] * u;
-      return;
+  private disjoint(X: CSet, Y: CSet, pr: { Q: number; D: number }, x: Int32Array, y: Int32Array,
+    inX: (j: number) => boolean, inY: (k: number) => boolean, ra: Float32Array, rb: Float32Array, h1: Int32Array, h2: Int32Array): number {
+    let w = X.S * Y.S - pr.Q + pr.D;
+    for (let i = 0; i < x.length; i++) {
+      const j = x[i], r = ra[j];
+      if (!(r > 0) || !inX(j)) continue;
+      const kj = h1[j];
+      w -= r * (Y.S - Y.P[COMBO_C1[kj]] - Y.P[COMBO_C2[kj]] + Y.d[kj]);
     }
-    if (!(node.live & (1 << p))) {
-      for (let t = 0; t < n; t++) out[ap[t]] -= r1[ao1[t]] * r2[ao2[t]] * inv;
-      return;
+    for (let i = 0; i < y.length; i++) {
+      const k = y[i], r = rb[k];
+      if (!(r > 0) || !inY(k)) continue;
+      const kk = h2[k];
+      w -= r * (X.S - X.P[COMBO_C1[kk]] - X.P[COMBO_C2[kk]] + X.d[kk]);
     }
-    const w = this.winnersFor(node.live), bit = 1 << p;
-    const share = [0, pot, pot / 2, pot / 3];
-    for (let t = 0; t < n; t++) {
-      const m = w[t];
-      const u = (m & bit ? share[popcount(m)] : 0) - inv;
-      out[ap[t]] += r1[ao1[t]] * r2[ao2[t]] * u;
+    for (let i = 0; i < x.length; i++) {
+      const j = x[i], r = ra[j];
+      if (!(r > 0) || !inX(j)) continue;
+      const a = COMBO_C1[h1[j]], b = COMBO_C2[h1[j]];
+      for (let m = 0; m < y.length; m++) {
+        const k = y[m], q = rb[k];
+        if (!(q > 0) || !inY(k)) continue;
+        const c = COMBO_C1[h2[k]], d = COMBO_C2[h2[k]];
+        if (c !== a && c !== b && d !== a && d !== b) w += r * q;
+      }
     }
+    return w;
+  }
+
+  /** Player p's terminal values (Σ over opponents' compatible reach) — exposed for tests. */
+  showdownValues(live: number, invested: [number, number, number], p: number, reach: Float32Array[]): Float32Array {
+    const out = new Float32Array(this.hands[p].length);
+    this.terminalValues({ t: K.Terminal, live, invested, pot: invested[0] + invested[1] + invested[2] }, p, reach, out);
+    return out;
   }
 
   private regretMatch(node: ActionNode, out: Float32Array) {
@@ -306,9 +375,10 @@ export class MultiwaySolver {
 
   /** Total weight of compatible triples at the root (normalises values to chips per hand). */
   private tripleWeight(): number {
-    const [a0, a1, a2] = this.tri;
+    const c = new Float32Array(this.hands[0].length);
+    this.terminalValues({ t: K.Terminal, live: 1, invested: [0, 0, 0], pot: 1 }, 0, this.w0, c);
     let s = 0;
-    for (let t = 0; t < this.triples; t++) s += this.w0[0][a0[t]] * this.w0[1][a1[t]] * this.w0[2][a2[t]];
+    for (let h = 0; h < c.length; h++) s += c[h] * this.w0[0][h];
     return s;
   }
 
