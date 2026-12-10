@@ -263,3 +263,27 @@ test('turn reviews are solved in the background and served from the cache', asyn
   const d = await page.evaluate(() => JSON.parse(localStorage.getItem('opengecko.learning.v1')).decisions.at(-1));
   expect(d.scenario).toMatchObject({ kind: 'postflop', familyKey: 'postflop:turn:BB:start:K-r', variation: 'near' });
 });
+
+test('compare with others: export, import and per-bucket deltas, all offline', async ({ page }) => {
+  test.setTimeout(90_000);
+  const requests = [];
+  const origin = new URL(process.env.BASE_URL || 'http://localhost:8080').origin;
+  page.on('request', (r) => { const u = r.url(); if (!u.startsWith('data:') && !u.startsWith('blob:') && new URL(u).origin !== origin) requests.push(u); });
+  await page.goto('/');
+  for (let i = 0; i < 6; i++) {
+    await page.locator('.drill .act:enabled').first().click({ timeout: 30_000 });
+    await page.locator('.q-result button.primary').click();
+  }
+  await page.getByRole('button', { name: 'Progress', exact: true }).click();
+  const panel = page.locator('.compare');
+  await expect(panel.getByRole('heading', { name: 'By spot bucket' })).toBeVisible();
+  const [download] = await Promise.all([page.waitForEvent('download'), panel.getByRole('button', { name: 'Export my stats' }).click()]);
+  const text = await (await download.createReadStream()).toArray().then((c) => Buffer.concat(c).toString());
+  const mine = JSON.parse(text);
+  expect(mine).toMatchObject({ format: 'opengecko-stats', version: 1, label: 'Anonymous', players: 1 });
+  expect(text).not.toMatch(/sessionId|heroCards|"t":/);
+  await panel.locator('input[type=file]').setInputFiles({ name: 'friend.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ ...mine, label: 'Friend' })) });
+  await expect(panel.getByText(/Imported: Friend/)).toBeVisible();
+  await expect(panel.locator('table.cmp').last().locator('tr')).not.toHaveCount(1);
+  expect(requests).toEqual([]); // nothing left the browser
+});
