@@ -9,6 +9,8 @@ export interface SeatState {
   stack: number;          // bb behind
   bet?: number;           // chips in front this street (bb)
   action?: string;        // short label shown under the seat, e.g. "Raise 2.5"
+  /** This seat's cards face up (multiway showdowns); overrides `villainCards`. */
+  cards?: number[];
 }
 
 export interface TableState {
@@ -93,7 +95,7 @@ export function renderTable(t: TableState): SVGSVGElement {
     const vp = pos(seat, 0.66), vw = 30;
     for (let i = 0; i < 2; i++) {
       const x = vp.x - vw - 2 + i * (vw + 4), y = vp.y - vw * 0.68;
-      const c = t.villainCards?.[i];
+      const c = (t.seats[seat]?.cards ?? t.villainCards)?.[i];
       svg.append(c === undefined
         ? el('rect', { x, y, width: vw, height: vw * 1.36, rx: 4, fill: '#7f1d1d', stroke: '#fca5a5', 'stroke-width': 1.5 })
         : card(c, x, y, vw));
