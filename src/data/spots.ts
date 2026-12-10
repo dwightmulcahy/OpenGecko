@@ -74,6 +74,8 @@ export interface MultiwayPreset {
   sizes: [[string, string], [string, string], [string, string]];
   cap: number;
   potType?: '3-bet pot';
+  /** Target exploitability (% of pot) for the trainer's solve; default 0.3. */
+  target?: number;
 }
 
 export const MULTIWAY_PRESETS = (): MultiwayPreset[] => [
@@ -91,6 +93,11 @@ export const MULTIWAY_PRESETS = (): MultiwayPreset[] => [
     name: 'River · 3-way 3-bet pot · SB 3-bets, BB and BTN call', board: 'Qd7c4s9h2c', pot: 30, stack: 90,
     ranges: ['AA-QQ,AKs,AKo,A5s,A4s', 'JJ-88,AQs-AJs,KQs,QJs,JTs', 'JJ-99,AQs,AJs,KQs,KJs,QJs,AQo'],
     positions: ['SB', 'BB', 'BTN'], sizes: [['33', '3x'], ['33', '3x'], ['33', '3x']], cap: 1, potType: '3-bet pot',
+  },
+  {
+    name: 'Turn · 3-way · BTN open, SB and BB call', board: 'Ks9d5c3h', pot: 7.5, stack: 97.5,
+    ranges: ['88-66,A5s-A4s,KTs,QTs,JTs,T9s,98s', '99-77,A9s-A8s,K9s,Q9s,J9s,T8s,76s', 'TT-99,AJs-ATs,KQs,KJs,QJs,KQo'],
+    positions: ['SB', 'BB', 'BTN'], sizes: [['50', ''], ['50', ''], ['50', '']], cap: 0, target: 0.5,
   },
   {
     name: 'River · 3-way · paired monotone board', board: 'Qh9h5h5c2d', pot: 7.5, stack: 97.5,

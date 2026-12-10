@@ -24,6 +24,17 @@ The solver never lists hand triples (issue #52). For player p's hand h at a term
 
 This is exact (tested against triple enumeration for every live set, with ties and shared cards) and costs about O(n) per hero hand group instead of O(n³). On the river presets it is about 16× faster than the triple version.
 
+## Turn spots (issue #52)
+
+A 4-card board adds a **chance node** wherever the turn betting closes with two or more players in. It has one child subtree per unseen card (48), each with its own regrets and strategies.
+
+- **Card removal:** at a river card c, every player's hands holding c get zero reach, and the hero's values for hands holding c are dropped. Each subtree's value is weighted 1/42 (the river cards left once the board and all three hands are known), so turn values stay in chips per hand.
+- **Showdown strengths** are computed per river card, on first use.
+- **All-in on the turn:** with equal stacks everyone left is all-in, so the river is dealt straight to showdown.
+- **Tested:** a check-down tree's root values match enumeration over every compatible triple and river card; chips are conserved; every player's exploitability falls.
+
+The turn preset (BTN open, SB and BB call, Ks9d5c3h, one 50% bet size, no raises, 42/38/36 combos) has about 3,500 decision nodes. It reaches 0.5% of the pot in about 60 iterations, about 25 s in Node and about 20 s in the browser. Turn 3-way reviews are not background-solved (too heavy for idle time); only river ones are.
+
 ## What "solved" means
 
 Three-player poker isn't a two-player zero-sum game, so CFR converges to an approximate equilibrium rather than a guaranteed Nash equilibrium.
@@ -40,7 +51,7 @@ Three-player poker isn't a two-player zero-sum game, so CFR converges to an appr
 | Size | 33 decision nodes, 126,389 compatible triples (not stored) |
 | 100 iterations | 0.28% of the pot in about 0.7 s (the triple version took about 11 s) |
 
-All four presets solve 100 iterations in 0.45–0.75 s (Node, one core). Turn and flop 3-way solves aren't supported yet (#52); without triple tables, the remaining cost of a turn tree is the tree itself, times the river cards.
+All four presets solve 100 iterations in 0.45–0.75 s (Node, one core). Turn spots are supported (below); flop 3-way solves aren't yet (#52).
 
 ## Worker API
 
@@ -59,10 +70,10 @@ All four presets solve 100 iterations in 0.45–0.75 s (Node, one core). Turn an
 
 ## In the app
 
-- **Solver tab → 3 players.** River only: a 5-card board, three seats and ranges in action order (first to act, second, last), one bet/raise size set shared by all players. The browser walks the tree, shows each player's investment or fold, and paints the acting player's strategy (or any player's range) on the grid.
-- **Trainer → Postflop → 3-way presets** (`MULTIWAY_PRESETS`): BTN open with SB and BB calls; CO open with BTN and BB calls; a 3-bet pot (SB 3-bets, BB and BTN call, SPR 3); the first spot on a paired monotone board. Each solves in under a second on the bench (`npm run bench` runs all of them) (200 iterations or 0.3% of pot for the worst player). Decisions are dealt by walking the average strategy and stopping at a random node; the hero is whoever acts there. Grading uses `actionEVs` (EV loss as % of pot); decisions are captured with `spot.players`, `spotGroup: '3-way'` and the family tag `3way`. The table shows both opponents, their bets and folds.
+- **Solver tab → 3 players.** Turn or river: a 4- or 5-card board (a turn tree has a river card picker at each deal), three seats and ranges in action order (first to act, second, last), one bet/raise size set shared by all players. The browser walks the tree, shows each player's investment or fold, and paints the acting player's strategy (or any player's range) on the grid.
+- **Trainer → Postflop → 3-way presets** (`MULTIWAY_PRESETS`): BTN open with SB and BB calls (river, and a turn version that solves in about 20 s, half of whose decisions come from the river); CO open with BTN and BB calls; a 3-bet pot (SB 3-bets, BB and BTN call, SPR 3); the first spot on a paired monotone board. Each solves in under a second on the bench (`npm run bench` runs all of them) (200 iterations or 0.3% of pot for the worst player). Decisions are dealt by walking the average strategy and stopping at a random node; the hero is whoever acts there. Grading uses `actionEVs` (EV loss as % of pot); decisions are captured with `spot.players`, `spotGroup: '3-way'` and the family tag `3way`. The table shows both opponents, their bets and folds.
 - Loading any heads-up tree (Solver or Trainer) replaces the 3-way tree in the worker; the trainer then falls back to the heads-up spot picker.
 
 Due 3-way reviews are served from the background variation cache (see `docs/learning/variations.md`).
 
-Not yet: 3-way flop/turn trees (#52), unequal stacks (#51), full 3-way hands in "Play full hands" (#50).
+Not yet: 3-way flop trees (#52), unequal stacks (#51), full 3-way hands in "Play full hands" (#50).
