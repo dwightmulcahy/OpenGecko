@@ -664,7 +664,7 @@ export function trainerView(): HTMLElement {
     const pk = currentPick?.entry.kind === 'postflop' ? currentPick : null;
     const [, wantStreet, wantFacing] = pk ? pk.entry.id.split(':') : [];
     const dueFams = new Set(pk?.targetFamily ? [pk.targetFamily] : dueReviews((it) => it.kind === 'postflop').map((it) => it.familyKey));
-    let fallback: Parameters<typeof presentDecision> | null = null, classMatch: Parameters<typeof presentDecision> | null = null;
+    let fallback: Parameters<typeof presentDecision> | null = null, classMatch: Parameters<typeof presentDecision> | null = null, relaxed: Parameters<typeof presentDecision> | null = null;
     for (let tries = 0, found = 0; tries < 40; tries++) {
       const hero = Math.random() < 0.5 ? 0 : 1;
       const path: number[] = [], line: string[] = [];
@@ -688,8 +688,10 @@ export function trainerView(): HTMLElement {
       if (hi < 0) continue;
       const st = streetOf(v.board)!.toLowerCase();
       const fam = familyKey('postflop', postflopFamily(st, seatOf(hero), line, v.board));
-      if (pk && (pk.avoidKeys.includes(`${treeKey()}:${path.join('.')}:${hero}:${v.hands[hero][hi]}`) || pk.avoidFamilies.includes(fam))) continue;
       if (mode === 'assessment' ? !isHeldOut(fam) || seenFamilies(getLearningProfile().decisions).has(fam) : isHeldOut(fam)) continue;
+      // a small tree can have every reachable family on the selector's avoid list: keep one anyway
+      relaxed ??= [v, path, line, hero, hi, mode === 'review'];
+      if (pk && (pk.avoidKeys.includes(`${treeKey()}:${path.join('.')}:${hero}:${v.hands[hero][hi]}`) || pk.avoidFamilies.includes(fam))) continue;
       if (dueFams.has(fam)) return presentDecision(v, path, line, hero, hi, mode === 'review');
       const facingBet = v.invested[1 - hero] > v.invested[hero];
       const fits = !pk || (st === wantStreet && (wantFacing === 'facing') === facingBet && nodeHolds(pk.concept, v, hero, hi, facingBet));
@@ -697,7 +699,7 @@ export function trainerView(): HTMLElement {
       if (fits) classMatch ??= [v, path, line, hero, hi, mode === 'review'];
       if ((classMatch && !dueFams.size) || ++found >= 12) break;
     }
-    if (classMatch || fallback) return presentDecision(...(classMatch ?? fallback)!);
+    if (classMatch || fallback || relaxed) return presentDecision(...(classMatch ?? fallback ?? relaxed)!);
     if (mode === 'assessment') return assessmentSkip();
     clear(stage, h('p', { class: 'err' }, 'Could not find a decision for you in this tree. Try a tree with more betting.'));
   }
