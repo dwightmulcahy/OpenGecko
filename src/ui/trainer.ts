@@ -1,10 +1,11 @@
 import { CLASS_COMBOS, COMBO_C1, COMBO_C2, NUM_COMBOS, cardToString, cardsToString, classOfCombo, className } from '../engine/cards';
 import { categoryOf, evaluate } from '../engine/evaluator';
 import { emptyRange } from '../engine/range';
-import type { NodeView } from '../engine/worker';
+import type { MultiNodeView, NodeView } from '../engine/worker';
 import type { EquityResult } from '../engine/equity';
 import { ACTION_COLORS, resolveSpot, type ChartSpot } from '../data/charts';
-import { SPOT_PRESETS, isIcmPreset, presetConfig } from '../data/spots';
+import { MULTIWAY_PRESETS, SPOT_PRESETS, isIcmPreset, multiwayConfig, presetConfig, type MultiwayPreset } from '../data/spots';
+import type { MultiwayConfig } from '../engine/multiway';
 import { clear, fmt, h, pct, toast } from './dom';
 import { RangeGrid, heat } from './grid';
 import { equityClient, solverClient } from './client';
@@ -347,6 +348,7 @@ export function trainerView(): HTMLElement {
   }
 
   function postflopFallback(p: Pick): unknown {
+    if (threeWay) return nextMultiway();
     if (!session.solved) {
       if (mode === 'random' && drill === 'postflop') return nextPostflop(); // explicit postflop drills keep the spot picker
       return loadSpot('river');
@@ -645,12 +647,14 @@ export function trainerView(): HTMLElement {
   async function nextPostflop() {
     cachedCtx = null;
     hand = null;
+    if (threeWay) return nextMultiway();
     if (!session.solved) {
       clear(stage, h('div', { class: 'empty' }, h('h3', null, 'Pick a postflop spot'),
         h('p', { class: 'muted' }, 'Drills deal you random hands from a solved spot and grade you on GTO frequency and EV loss. A random river solves in about a second.'),
         h('div', { class: 'row center' },
           h('button', { class: 'primary', onclick: () => loadSpot('river') }, 'Random river · BTN vs BB'),
-          ...SPOT_PRESETS().slice(1).map((p, i) => h('button', { class: 'ghost', onclick: () => loadSpot(i + 1) }, p.name))),
+          ...SPOT_PRESETS().slice(1).map((p, i) => h('button', { class: 'ghost', onclick: () => loadSpot(i + 1) }, p.name)),
+          ...MULTIWAY_PRESETS().map((p, i) => h('button', { class: 'ghost', onclick: () => loadMultiway(i) }, `${p.name} (~15 s)`))),
         h('p', { class: 'note' }, 'Or set up any spot in the Solver tab; the trainer uses whatever is loaded there.')));
       return;
     }
@@ -697,6 +701,112 @@ export function trainerView(): HTMLElement {
     if (mode === 'assessment') return assessmentSkip();
     clear(stage, h('p', { class: 'err' }, 'Could not find a decision for you in this tree. Try a tree with more betting.'));
   }
+
+  // ------------------------------------------------------------ 3-way rivers (issue #4)
+  /** The 3-way tree loaded in the solver worker by the trainer, if any. */
+  let threeWay: { preset: MultiwayPreset; config: MultiwayConfig; expl: number } | null = null;
+  const node3 = (path: number[]) => solverClient.request<MultiNodeView>({ type: 'node', path });
+
+  async function loadMultiway(i: number) {
+    const preset = MULTIWAY_PRESETS()[i];
+    const cfg = multiwayConfig(preset);
+    clear(stage, h('div', { class: 'empty' }, h('h3', null, 'Solving the 3-way river…'), h('p', { class: 'muted solve-progress' }, 'Building tree')));
+    session.set(false, null, NaN, undefined, 'trainer3');
+    session.setBusy(true);
+    try {
+      await solverClient.request({ type: 'build3', config: cfg, maxBytes: 1e9 });
+      const res = await solverClient.request<{ exploitabilityPct: number }>({ type: 'solve', maxIter: 200, targetPct: 0.3 }, (pr) => {
+        const el = stage.querySelector('.solve-progress');
+        if (el) el.textContent = `Iteration ${pr.iteration} · worst player's exploitability ${pr.exploitabilityPct.toFixed(2)}% of pot`;
+      });
+      threeWay = { preset, config: cfg, expl: res.exploitabilityPct };
+    } catch (e) {
+      toast((e as Error).message, 'error');
+      threeWay = null;
+    } finally { session.setBusy(false); }
+    nextPostflop();
+  }
+
+  /** Deals a decision from the 3-way tree: walk by the solver's strategies, stop at a random hero decision. */
+  async function nextMultiway(): Promise<unknown> {
+    const tw = threeWay!;
+    const seats = tw.preset.positions;
+    clear(stage, h('p', { class: 'muted' }, 'Dealing…'));
+    for (let tries = 0; tries < 40; tries++) {
+      const path: number[] = [], line: string[] = [];
+      let v: MultiNodeView | null = null;
+      for (let step = 0; step < 20; step++) {
+        v = await node3(path);
+        if (v.kind !== 'action') { v = null; break; }
+        if (Math.random() < 0.45) break;
+        const n = v.hands[v.player].length, freqs = v.actions.map((_, a) => { let t = 0; for (let h2 = 0; h2 < n; h2++) t += v!.reach[v!.player][h2] * v!.strategy![a * n + h2]; return t; });
+        const a = weightedPick(freqs);
+        if (a < 0) { v = null; break; }
+        line.push(`${seats[v.player]} ${v.actions[a].label}`);
+        path.push(a);
+      }
+      if (!v || v.kind !== 'action') continue;
+      const hero = v.player, hi = weightedPick(v.reach[hero]);
+      if (hi < 0) continue;
+      return presentMultiway(v, path, line, hero, hi);
+    }
+    clear(stage, h('p', { class: 'err' }, 'Could not deal a 3-way decision.'));
+  }
+
+  async function presentMultiway(v: MultiNodeView, path: number[], line: string[], hero: number, hi: number) {
+    const tw = threeWay!, seats = tw.preset.positions, cfg = tw.config;
+    const n = v.hands[hero].length, k = v.hands[hero][hi], heroCards = comboCards(k);
+    const evs = await solverClient.request<Float32Array[]>({ type: 'actionEVs', path });
+    const options: Option[] = v.actions.map((a, ai) => ({ label: a.label, kind: a.kind, color: actionColor(a.kind, ai, v.actions), freq: v.strategy![ai * n + hi], ev: evs[ai][hi] }));
+    const base = cfg.startingPot / 3, maxInv = Math.max(...v.invested.filter((_, q) => v.live & (1 << q)));
+    const facing = Math.max(0, maxInv - v.invested[hero]);
+    const villains = [0, 1, 2].filter((q) => q !== hero && v.live & (1 << q));
+    // table: both villains live with their bets, folded players greyed out
+    const lastBy = (seat: string) => [...line].reverse().find((l) => l.startsWith(seat + ' '))?.slice(seat.length + 1);
+    const tseats: TableState['seats'] = {};
+    for (const st of SEATS) tseats[st] = { status: 'folded', stack: 100 };
+    [0, 1, 2].forEach((q) => {
+      const live = !!(v.live & (1 << q));
+      tseats[seats[q]] = { status: q === hero ? 'hero' : live ? 'villain' : 'folded', stack: cfg.effectiveStack - (v.invested[q] - base), bet: live ? v.invested[q] - base || undefined : undefined, action: q === hero ? undefined : lastBy(seats[q]) };
+    });
+    const table: TableState = { hero: seats[hero], seats: tseats, pot: cfg.startingPot, board: v.board, heroCards, toAct: seats[hero] };
+    const [hr, hc] = classOfCombo(k);
+    const heroClass = className(hr, hc);
+    const answer = (i: number) => {
+      const valid = options.filter((o) => Number.isFinite(o.ev));
+      const maxEV = valid.length ? Math.max(...valid.map((o) => o.ev)) : NaN;
+      const loss = Number.isFinite(maxEV) && Number.isFinite(options[i].ev) ? Math.max(0, maxEV - options[i].ev) : 0;
+      const lossPct = (100 * loss) / v.pot;
+      const fam = [...postflopFamily('river', seats[hero], line, v.board), '3way'];
+      const d = capture(() => ({
+        kind: 'postflop', sessionId, mode: trainingMode(), selection: selection(), key: `3w:${cardsToString(cfg.board)}:${path.join('.')}:${hero}:${k}`, family: fam,
+        actions: actionsOf(options), chosen: i, normPot: v.pot,
+        spot: { heroPos: seats[hero], villainPos: villains.map((q) => seats[q]).join('+'), players: popcount3(v.live), effStackBb: cfg.effectiveStack, potBb: v.pot, board: [...v.board], line: [...line],
+          facingBb: facing, heroCards, handClass: heroClass, spotGroup: '3-way' },
+        decisionMs: decisionMs(), priorEncounters: encountersOf(`postflop:${fam.join(':')}`),
+        solver: { engine: 'dcfr-3way', version: '1', configHash: configHash({ board: cfg.board, pot: cfg.startingPot }), exploitabilityPct: tw.expl },
+      }));
+      const grade = d?.legacyGrade ?? gradeOf(options[i].freq, Math.max(...options.map((o) => o.freq)), lossPct);
+      record({ t: Date.now(), mode: 'postflop', category: `3-way · River · ${seats[hero]} · ${facing ? 'facing a bet' : 'checked to / first in'}`, grade, evLoss: lossPct, street: 'River', position: seats[hero], potType: 'Single-raised pot' }, d?.grade === 'unscorable');
+      const explain = (async () => {
+        const lines: string[] = [];
+        try {
+          const heroR = emptyRange(); heroR[k] = 1;
+          const ranges = villains.map((q) => { const r = emptyRange(); v.hands[q].forEach((kk, j) => { r[kk] = v.reach[q][j]; }); return r; });
+          const e = await equityClient.request<EquityResult>({ type: 'equity', ranges: [heroR, ...ranges], board: v.board, dead: [], samples: 40_000 });
+          lines.push(`Your equity against ${villains.length === 2 ? 'both ranges' : 'the remaining range'}: ${pct(e.equity[0], 0)}.`);
+          if (facing) lines.push(`Calling ${fmt(facing, 2)} bb into ${fmt(v.pot, 2)} bb needs ${pct(facing / (v.pot + facing), 0)} equity${villains.length === 2 ? ', and a player still behind can raise' : ''}.`);
+        } catch { /* no equity line */ }
+        const best = options.reduce((b, o) => (o.freq > b.freq ? o : b), options[0]);
+        lines.push(`3-way: the solver plays ${best.label} ${pct(best.freq, 0)} of the time with this hand.`);
+        return lines;
+      })();
+      showResult({ grade, label: d?.grade ? GRADE_LABEL[d.grade] : undefined, decisionId: d?.id, options, chosen: i, review: false, explain, street: 'River', position: seats[hero],
+        note: `EV loss: ${fmt(loss, 2)} bb (${fmt(lossPct, 2)}% of pot) · 3-way`, next: { label: 'Next hand', run: next } });
+    };
+    renderQuestion(`River · 3-way · you are ${seats[hero]} · pot ${fmt(v.pot, 2)} bb`, line.length ? line.join(' → ') : 'Start of the river.', table, options, answer, false, undefined, [], null);
+  }
+  const popcount3 = (m: number) => (m & 1) + ((m >> 1) & 1) + ((m >> 2) & 1);
 
   /** "Payouts 40/27/19/14 · others 12/35/8 bb" for a tournament tree. */
   function icmSummary(cfg: SolverConfig): string {
@@ -957,6 +1067,7 @@ export function trainerView(): HTMLElement {
     }
     const cfg = presetConfig(preset, board);
     clear(stage, h('div', { class: 'empty' }, h('h3', null, `Solving ${preset.name.split(' · ')[0].toLowerCase()} spot…`), h('p', { class: 'muted solve-progress' }, 'Building tree')));
+    threeWay = null;
     session.set(false, null, NaN, undefined, 'trainer');
     session.setBusy(true);
     try {
@@ -1326,7 +1437,10 @@ export function trainerView(): HTMLElement {
     if ((e.target as HTMLElement).matches('input,textarea,select')) return;
     keyHandler?.(e);
   });
-  session.listeners.add(() => { if (drill === 'postflop' && mode !== 'history' && session.source !== 'trainer') next(); });
+  session.listeners.add(() => {
+    if (session.source !== 'trainer' && session.source !== 'trainer3') threeWay = null; // the solver worker now holds another tree
+    if (drill === 'postflop' && mode !== 'history' && session.source !== 'trainer') next();
+  });
 
   onProgressChange(() => renderStats());
   renderMode(); next(); renderStats();

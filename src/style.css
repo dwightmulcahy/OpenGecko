@@ -83,7 +83,7 @@ input[type=range] { padding: 0; accent-color: var(--accent); }
 .re-tools select { max-width: 220px; font-size: 12px; }
 .brush { width: 90px; }
 .range-text { width: 100%; font-family: ui-monospace, monospace; font-size: 11px; resize: vertical; }
-.ranges2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; margin: 12px 0; }
+.ranges2, .ranges3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; margin: 12px 0; }
 
 /* preflop */
 .view.preflop { display: grid; grid-template-columns: 200px minmax(0, 1fr) 240px; gap: 20px; align-items: start; }

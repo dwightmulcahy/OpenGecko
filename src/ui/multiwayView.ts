@@ -1,0 +1,140 @@
+// 3-way river setup and strategy browser for the Solver tab (issue #4).
+import { CLASS_COMBOS, classOfCombo, className, comboToString } from '../engine/cards';
+import type { MultiNodeView } from '../engine/worker';
+import { MULTIWAY_PRESETS, type MultiwayPreset } from '../data/spots';
+import type { MultiwayConfig } from '../engine/multiway';
+import { parseSizes } from '../engine/solver';
+import { clear, cardChip, field, fmt, h, pct, toast } from './dom';
+import { RangeGrid } from './grid';
+import { RangeEditor } from './rangeEditor';
+import { CardsInput } from './cardsUi';
+import { solverClient } from './client';
+import { actionColor, session } from './session';
+import { SEATS, type Seat } from './table';
+
+const popcount = (m: number) => (m & 1) + ((m >> 1) & 1) + ((m >> 2) & 1);
+const COLORS = ['#5b9cf6', '#8bd17c', '#f0a33a'];
+
+export function multiwayPanel(): HTMLElement {
+  const p0 = MULTIWAY_PRESETS()[0];
+  const board = new CardsInput(p0.board, 5, 5, 'Board, 5 cards (river only)', undefined, 5);
+  const pot = h('input', { type: 'number', min: 0.1, step: 0.5, value: p0.pot });
+  const stack = h('input', { type: 'number', min: 0, step: 0.5, value: p0.stack });
+  const ranges = [0, 1, 2].map((i) => new RangeEditor(['First to act', 'Second', 'Last to act'][i] + ' range', p0.ranges[i], undefined, COLORS[i]));
+  const seatSel = (v: Seat) => h('select', null, ...SEATS.map((x) => h('option', { value: x, selected: x === v }, x))) as HTMLSelectElement;
+  const seats = p0.positions.map(seatSel);
+  const bet = h('input', { type: 'text', class: 'size-in', value: p0.sizes[0][0], 'aria-label': '3-way bet sizes' }) as HTMLInputElement;
+  const raise = h('input', { type: 'text', class: 'size-in', value: p0.sizes[0][1], 'aria-label': '3-way raise sizes' }) as HTMLInputElement;
+  const cap = h('input', { type: 'number', min: 0, max: 3, step: 1, value: p0.cap });
+  const iters = h('input', { type: 'number', min: 10, step: 10, value: 200 });
+  const target = h('input', { type: 'number', min: 0.05, step: 0.05, value: 0.3 });
+  const presetSel = h('select', { onchange: () => apply(MULTIWAY_PRESETS()[Number(presetSel.value)]) },
+    ...MULTIWAY_PRESETS().map((e, i) => h('option', { value: String(i) }, e.name)));
+  function apply(p: MultiwayPreset) {
+    board.set(p.board); pot.value = String(p.pot); stack.value = String(p.stack); cap.value = String(p.cap);
+    ranges.forEach((r, i) => r.setText(p.ranges[i])); seats.forEach((s, i) => { s.value = p.positions[i]; });
+    bet.value = p.sizes[0][0]; raise.value = p.sizes[0][1];
+  }
+
+  const status = h('div', { class: 'solve-status muted' }, 'Three players, river only, equal stacks. Keep ranges narrow: work grows with the product of all three.');
+  const solveBtn = h('button', { class: 'primary', onclick: () => run() }, 'Solve 3-way');
+  const stopBtn = h('button', { class: 'ghost', disabled: true, onclick: () => solverClient.request({ type: 'stop' }) }, 'Stop');
+  const browser = h('div', { class: 'browser' }, h('p', { class: 'muted' }, 'Solve a 3-way spot to browse its strategy.'));
+  let names: string[] = ['P1', 'P2', 'P3'];
+
+  async function run() {
+    if (!board.valid || board.cards.length !== 5) return toast('3-way spots are river only: enter 5 board cards', 'error');
+    if (ranges.some((r) => !r.valid)) return toast('Fix the range text first', 'error');
+    names = seats.map((s) => s.value);
+    if (new Set(names).size < 3) return toast('Pick three different seats', 'error');
+    let cfg: MultiwayConfig;
+    try {
+      const sz = { bet: parseSizes(bet.value, false), raise: parseSizes(raise.value, true) };
+      cfg = { board: board.cards, ranges: ranges.map((r) => r.value) as MultiwayConfig['ranges'], startingPot: Number(pot.value), effectiveStack: Number(stack.value), sizes: [sz, sz, sz], raiseCap: Number(cap.value) };
+    } catch (e) { return toast((e as Error).message, 'error'); }
+    solveBtn.disabled = true; stopBtn.disabled = false;
+    session.set(false, null, NaN, undefined, 'solver3');
+    session.setBusy(true);
+    status.textContent = 'Building tree…';
+    try {
+      const built = await solverClient.request<{ actionNodes: number; triples: number; bytes: number }>({ type: 'build3', config: cfg, maxBytes: 1.5e9 });
+      status.textContent = `Tree: ${built.actionNodes} decision nodes, ${built.triples.toLocaleString()} hand triples. Solving…`;
+      const res = await solverClient.request<{ iteration: number; exploitabilityPct: number; perPlayer?: number[]; ms: number }>(
+        { type: 'solve', maxIter: Number(iters.value), targetPct: Number(target.value) },
+        (pr) => { status.textContent = `Iteration ${pr.iteration} · worst player's exploitability ${pr.exploitabilityPct.toFixed(2)}% of pot · ${(pr.ms / 1000).toFixed(1)}s`; });
+      status.textContent = `Done: ${res.iteration} iterations, worst player's exploitability ${res.exploitabilityPct.toFixed(2)}% of pot (${(res.ms / 1000).toFixed(1)}s).`;
+      await go([], []);
+    } catch (e) {
+      status.textContent = 'Error: ' + (e as Error).message;
+      toast((e as Error).message, 'error');
+    } finally { solveBtn.disabled = false; stopBtn.disabled = true; session.setBusy(false); }
+  }
+
+  // ------------------------------------------------------------ browser
+  const grid = new RangeGrid({ onHover: (r, c) => detailOf(r, c), onClick: (r, c) => detailOf(r, c) });
+  const detail = h('div', { class: 'cell-detail' });
+  let v: MultiNodeView | null = null, path: number[] = [], crumbs: string[] = [], who = 0;
+
+  async function go(np: number[], nc: string[]) {
+    path = np; crumbs = nc;
+    v = await solverClient.request<MultiNodeView>({ type: 'node', path });
+    if (v.kind === 'action') who = v.player;
+    render();
+  }
+  const cellIdx = (p: number, cell: number) => Array.from(v!.hands[p]).flatMap((k, j) => { const [r, c] = classOfCombo(k); return r * 13 + c === cell && v!.reach[p][j] > 0 ? [j] : []; });
+
+  function render() {
+    const nv = v!, live = (q: number) => !!(nv.live & (1 << q));
+    const head = h('div', { class: 'node-head' }, h('div', { class: 'board' }, ...nv.board.map((c) => cardChip(c, 'lg'))),
+      h('div', { class: 'pot' }, h('span', { class: 'muted' }, 'Pot '), h('b', null, fmt(nv.pot, 2))),
+      ...[0, 1, 2].map((q) => h('div', { class: 'pstat' }, h('b', null, names[q]), live(q) ? ` in for ${fmt(nv.invested[q], 2)}` : ' folded')));
+    let body: HTMLElement;
+    if (nv.kind === 'action') {
+      const n = nv.hands[nv.player].length;
+      const freqs = nv.actions.map((_, a) => { let s = 0, t = 0; for (let j = 0; j < n; j++) { t += nv.reach[nv.player][j]; s += nv.reach[nv.player][j] * nv.strategy![a * n + j]; } return t ? s / t : 0; });
+      body = h('div', null, h('div', { class: 'to-act' }, `${names[nv.player]} to act`),
+        h('div', { class: 'actions' }, ...nv.actions.map((a, i) => h('button', { class: 'act', style: `--c:${actionColor(a.kind, i, nv.actions)}`, onclick: () => go([...path, i], [...crumbs, `${names[nv.player]} ${a.label}`]) },
+          h('span', null, a.label), h('b', null, pct(freqs[i], 1))))));
+    } else body = h('div', { class: 'to-act' }, popcount(nv.live) === 1 ? 'Hand over: everyone else folded.' : 'Showdown.');
+    const playerSel = h('div', { class: 'seg' }, ...[0, 1, 2].map((q) => h('button', { class: who === q ? 'on' : '', onclick: () => { who = q; render(); } }, names[q])));
+    grid.render((r, c) => {
+      const cell = r * 13 + c, idx = cellIdx(who, cell);
+      if (!idx.length) return { fill: 0, dim: true };
+      const reach = idx.reduce((s: number, j: number) => s + nv.reach[who][j], 0), fill = reach / CLASS_COMBOS[cell].length;
+      if (nv.kind === 'action' && who === nv.player) {
+        const n = nv.hands[who].length;
+        return { fill, bars: nv.actions.map((a, ai) => ({ color: actionColor(a.kind, ai, nv.actions), frac: idx.reduce((s: number, j: number) => s + nv.reach[who][j] * nv.strategy![ai * n + j], 0) / reach })) };
+      }
+      return { fill, bars: [{ color: COLORS[who], frac: 1 }] };
+    });
+    clear(browser, h('div', { class: 'crumbs' }, h('button', { class: 'crumb', onclick: () => go([], []) }, 'River root'),
+      ...crumbs.map((c, i) => h('button', { class: 'crumb', onclick: () => go(path.slice(0, i + 1), crumbs.slice(0, i + 1)) }, c))),
+    head, body, h('div', { class: 'grid-controls' }, playerSel, h('span', { class: 'muted' }, nv.kind === 'action' && who === nv.player ? 'Strategy' : 'Range')),
+    h('div', { class: 'browse-grid' }, h('div', { class: 'grid-wrap' }, grid.el), detail));
+    clear(detail, h('p', { class: 'muted' }, 'Hover or tap a hand for combo details.'));
+  }
+
+  function detailOf(r: number, c: number) {
+    const nv = v;
+    if (!nv) return;
+    grid.select(r, c);
+    const idx = cellIdx(who, r * 13 + c), actor = nv.kind === 'action' && who === nv.player, n = nv.hands[who].length;
+    clear(detail, h('strong', null, `${className(r, c)} · ${names[who]}`), idx.length ? h('table', { class: 'combo-table' },
+      h('tr', null, h('th', null, 'Combo'), h('th', null, 'Weight'), ...(actor ? nv.actions.map((a) => h('th', null, a.label)) : [])),
+      ...idx.map((j) => h('tr', null, h('td', { class: 'mono' }, comboToString(nv.hands[who][j])), h('td', null, pct(nv.reach[who][j], 0)),
+        ...(actor ? nv.actions.map((_, a) => h('td', null, pct(nv.strategy![a * n + j], 0))) : []))))
+      : h('p', { class: 'muted' }, 'Not in range here.'));
+  }
+
+  // another tree replaced ours in the worker
+  session.listeners.add(() => { if (session.source !== 'solver3' && v) { v = null; clear(browser, h('p', { class: 'muted' }, 'Another spot was loaded; solve again to browse 3-way.')); } });
+
+  return h('div', { class: 'multiway' },
+    h('div', { class: 'panel config' },
+      h('div', { class: 'row wrap' }, field('Example', presetSel), field('Board', board.el), field('Pot', pot), field('Eff. stack', stack), ...seats.map((s, i) => field(`Seat ${i + 1}`, s))),
+      h('p', { class: 'note' }, 'Seats and ranges are in action order: first to act, second, last.'),
+      h('div', { class: 'ranges3' }, ...ranges.map((r) => r.el)),
+      h('div', { class: 'row wrap' }, field('Bet sizes', bet, '% of pot, all players'), field('Raise sizes', raise, '"3x" of the bet'), field('Raise cap', cap), field('Max iterations', iters), field('Target exploitability %', target)),
+      h('div', { class: 'row' }, solveBtn, stopBtn), status),
+    h('div', { class: 'panel' }, browser));
+}
