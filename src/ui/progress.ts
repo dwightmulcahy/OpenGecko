@@ -7,6 +7,7 @@ import { CONCEPT_BY_ID } from '../learning/concepts';
 import type { LearningProfile } from '../learning/types';
 import { cardsToString } from '../engine/cards';
 import { calibration } from '../learning/metacognition';
+import { comparePanel } from './compare';
 import { clear, h } from './dom';
 
 const SVGNS = 'http://www.w3.org/2000/svg';
@@ -47,6 +48,7 @@ export function progressView(profile: LearningProfile, actions: ProgressActions,
       panel('Retention', h('p', null, m.retention ? `${pc(m.retention.value)} of day-step reviews answered acceptable or better (n=${m.retention.n})` : h('span', { class: 'muted' }, 'No day-step reviews yet.'))),
       panel('Upcoming reviews (14 days)', upcomingChart(m))),
     panel('Confidence calibration', calibrationPanel(profile)),
+    panel('Compare with others', comparePanel(profile.decisions)),
     panel('Sessions', sessions(m)),
     panel('Assessments (unseen spots)', assessments(m)),
   );

@@ -361,3 +361,5 @@ dialog.about .about-actions button.primary { color: var(--accent-ink); }
 .settings .set-row small { grid-column: 1 / -1; }
 .settings .set-advanced { margin-top: 10px; }
 .settings .set-advanced input[type=number] { width: 90px; }
+.compare .cmp tr.flag td { background: rgba(255,197,61,.12); }
+.compare .cmp-label { min-width: 0; flex: 1 1 160px; }
