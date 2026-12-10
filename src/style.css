@@ -363,3 +363,4 @@ dialog.about .about-actions button.primary { color: var(--accent-ink); }
 .settings .set-advanced input[type=number] { width: 90px; }
 .compare .cmp tr.flag td { background: rgba(255,197,61,.12); }
 .compare .cmp-label { min-width: 0; flex: 1 1 160px; }
+.q-board { display: flex; justify-content: center; gap: 6px; margin-top: 10px; }

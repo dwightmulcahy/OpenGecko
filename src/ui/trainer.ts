@@ -6,7 +6,7 @@ import type { EquityResult } from '../engine/equity';
 import { ACTION_COLORS, resolveSpot, type ChartSpot } from '../data/charts';
 import { MULTIWAY_PRESETS, SPOT_PRESETS, isIcmPreset, multiwayConfig, presetConfig, type MultiwayPreset } from '../data/spots';
 import type { MultiwayConfig } from '../engine/multiway';
-import { clear, fmt, h, pct, toast } from './dom';
+import { cardChip, clear, fmt, h, pct, toast } from './dom';
 import { RangeGrid, heat } from './grid';
 import { equityClient, solverClient } from './client';
 import { PLAYER, STREET, actionColor, session } from './session';
@@ -1291,7 +1291,7 @@ export function trainerView(): HTMLElement {
       const who = seatOf(v.player), st = streetOf(board)!;
       return { strategy, reach: v.reach[v.player], hands, pick, groupOf, family: `tree:${treeKey()}`, key: `tree:${treeKey()}:${entry.kind}`,
         heroPos: who, street: st.toLowerCase() as Street, board,
-        paint: `Paint the hands ${who} bets on this ${st.toLowerCase()} (${cardsToString(board)})`, ask: `How often does ${who} bet the whole range on this ${st.toLowerCase()} (${cardsToString(board)})?` };
+        paint: `Paint the hands ${who} bets on this ${st.toLowerCase()}`, ask: `How often does ${who} bet the whole range on this ${st.toLowerCase()}?` };
     }
     const spot = getCharts().find((s) => `${entry.kind === 'range' ? 'range' : 'freq'}:${s.id}` === entry.id);
     if (!spot) return null;
@@ -1307,6 +1307,8 @@ export function trainerView(): HTMLElement {
       heroPos: spot.hero, street: 'preflop' as Street, board: [] as number[],
       paint: `Paint the hands the ${spot.hero} ${verb}${vs}`, ask: `How often does the ${spot.hero} ${verb.replace(' (3-bets or calls)', '')}${vs}?` };
   }
+
+  const boardChips = (board: number[]) => (board.length ? h('div', { class: 'q-board' }, ...board.map((c) => cardChip(c))) : null);
 
   async function nextRangeDrill(entry: CatalogEntry): Promise<unknown> {
     hand = null;
@@ -1348,7 +1350,7 @@ export function trainerView(): HTMLElement {
       };
       const submitBtn = h('button', { class: 'primary', onclick: submit }, 'Submit ⏎');
       clear(stage, h('div', { class: 'q-head' }, h('div', { class: 'review-badge slot-hidden' }, ''), h('div', { class: 'q-title' }, entry.label)),
-        h('div', { class: 'q-prompt live' }, spec.ask), h('div', { class: 'freq-drill row' }, slider, out, submitBtn), res);
+        h('div', { class: 'q-prompt live' }, spec.ask, boardChips(spec.board)), h('div', { class: 'freq-drill row' }, slider, out, submitBtn), res);
       keyHandler = (e) => {
         if (e.key === 'Enter') { e.preventDefault(); submit(); }
         else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { slider.value = String(Number(slider.value) + (e.key === 'ArrowLeft' ? -5 : 5)); out.textContent = `${slider.value}%`; }
@@ -1377,7 +1379,7 @@ export function trainerView(): HTMLElement {
     };
     const submitBtn = h('button', { class: 'primary', onclick: submit }, 'Submit ⏎');
     clear(stage, h('div', { class: 'q-head' }, h('div', { class: 'review-badge slot-hidden' }, ''), h('div', { class: 'q-title' }, entry.label)),
-      h('div', { class: 'q-prompt live' }, spec.paint),
+      h('div', { class: 'q-prompt live' }, spec.paint, boardChips(spec.board)),
       h('div', { class: 'grid-wrap paint-drill' }, grid.el),
       h('div', { class: 'row' }, h('button', { class: 'ghost sm', onclick: () => { painted.fill(0); draw(); } }, 'Clear'), submitBtn,
         h('span', { class: 'muted' }, 'Drag to paint · arrows + Space with the keyboard')), res);
