@@ -47,9 +47,23 @@ The shares below are configurable as fractions of review picks.
 | Preflop | `preflopVariation`: neighboring classes on the 13×13 grid of the same type (pair, suited or offsuit), and related spots (other opens, or the same hero / villain facing an open) | Chart lookup, which is instant |
 | Push/fold | `pushfoldParams` changes stacks in or out of the hero's band; `pushfoldClass` keeps or flips the action | The equilibrium is re-solved. The dealt class must pass the predicate, for example ICM vs. chip-EV disagreement. This also applies to ordinary adaptive picks. |
 | River | `boardForTexture` and `sameTextureBoard` produce a new valid board of the same texture class | A full re-solve (about 1 s), then the node and hand must pass the predicate during the walk. Only trainer-made rivers are replaced, never a tree loaded in the Solver tab. |
-| Turn | Not yet: background solving and an IndexedDB cache are still to do (#22) | — |
+| Turn | Solved **in the background** (below) on a new board of the same texture class with the turn preset | A full solve in its own worker. Not cached when exploitability is above 2% of the pot. Decisions are served only once cached. |
 | Flop | Not generated in the browser | — |
 
 ## Memorization doesn't pay (test)
 
 The test sets up a learner who knows the exact answer for 200 trained scenarios and guesses everywhere else. On near, concept and contrast variations, that learner scores within 5 points of a random learner, because variations never reproduce a trained key. A skilled learner (one who applies the chart) scores 100%.
+
+## Background turn solves and the cache
+
+- **What gets solved** (`src/ui/bgSolver.ts`): turn review families with nothing in the cache (`planTurnJobs`), due ones first. Each solve uses a random valid board of the family's texture class and the *Turn · BTN vs BB* preset.
+- **When it runs:**
+  - in its own worker (`backgroundClient`), one solve at a time;
+  - only while the page is visible;
+  - never during a foreground solve: a Solver-tab or trainer solve sets `session.busy`, which stops the background worker;
+  - the worker is terminated after each job to free the tree's memory;
+  - after a failure or an unconverged solve, the family cools down for 30 minutes before it is retried.
+- **What is stored** (`src/learning/varcache.ts`): the root decision and every turn decision one action later. Each entry holds the node view, per-hand action EVs, line, board, config and exploitability. Entries are written to IndexedDB (`src/ui/varStore.ts`, database `opengecko-variations`) under their family key, falling back to memory when IndexedDB is unavailable.
+- **Cache size:** capped at `variation.cacheBytes` (200 MB). The least recently used entries are evicted first; sizes count typed arrays exactly.
+- **Serving:** when a due turn review is picked, the trainer takes the least-used cached decision for that family (`chooseCached`) and presents it without the solver, recorded as a near variation. With nothing cached yet, it falls back to the loaded tree and **never waits**.
+- **Parameters:** `variation.bgIterations` (400), `bgTargetPct` (1% of the pot), `bgPollMs` (10 s), `bgQueue` (3).

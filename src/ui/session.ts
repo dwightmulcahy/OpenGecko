@@ -9,6 +9,10 @@ export const session = {
   positions: ['BB', 'BTN'] as [Seat, Seat], // [OOP, IP] seats, for the trainer's table
   /** Who loaded the tree: listeners use it to avoid reacting to their own solves. */
   source: '' as string,
+  /** True while a foreground build/solve runs (background solves pause). */
+  busy: false,
+  busyListeners: new Set<(busy: boolean) => void>(),
+  setBusy(b: boolean) { this.busy = b; this.busyListeners.forEach((f) => f(b)); },
   listeners: new Set<() => void>(),
   set(solved: boolean, config: SolverConfig | null, expl = NaN, positions?: [Seat, Seat], source = '') {
     this.solved = solved; this.config = config; this.exploitabilityPct = expl; this.source = source;
