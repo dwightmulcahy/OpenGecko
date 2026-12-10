@@ -76,4 +76,6 @@ All four presets solve 100 iterations in 0.45–0.75 s (Node, one core). Turn sp
 
 Due 3-way reviews are served from the background variation cache (see `docs/learning/variations.md`).
 
-Not yet: 3-way flop trees (#52), unequal stacks (#51), full 3-way hands in "Play full hands" (#50).
+- **Play full hands** with a 3-way tree loaded deals all three hands without card overlaps. The hero is a random seat; both opponents play their dealt hands by the solver's average strategy, and the river card on turn trees avoids all six hole cards. Every hero decision is graded and saved to the hand history. At the end, live opponents' cards are shown, the pot goes to the best hand (split on ties), and stacks are updated.
+
+Not yet: 3-way flop trees (#52), unequal stacks (#51).

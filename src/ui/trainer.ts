@@ -99,6 +99,8 @@ interface ResultArgs {
 }
 interface HandState {
   path: number[]; hero: number; hi: number; vi: number; heroCards: number[]; villCards: number[];
+  /** 3-way hands: each player's dealt hand index and cards (hero included). */
+  three?: { idx: number[]; cards: number[][] };
   line: string[]; decisions: { grade: Grade; loss: number }[]; lastActor: number;
   record: HandRecord;
 }
@@ -352,7 +354,7 @@ export function trainerView(): HTMLElement {
   }
 
   function postflopFallback(p: Pick): unknown {
-    if (threeWay) return nextMultiway();
+    if (threeWay) return fullHand ? startFullHand3() : nextMultiway();
     if (!session.solved) {
       if (mode === 'random' && drill === 'postflop') return nextPostflop(); // explicit postflop drills keep the spot picker
       return loadSpot('river');
@@ -651,7 +653,7 @@ export function trainerView(): HTMLElement {
   async function nextPostflop() {
     cachedCtx = null;
     hand = null;
-    if (threeWay) return nextMultiway();
+    if (threeWay) return fullHand ? startFullHand3() : nextMultiway();
     if (!session.solved) {
       clear(stage, h('div', { class: 'empty' }, h('h3', null, 'Pick a postflop spot'),
         h('p', { class: 'muted' }, 'Drills deal you random hands from a solved spot and grade you on GTO frequency and EV loss. A random river solves in about a second.'),
@@ -768,7 +770,7 @@ export function trainerView(): HTMLElement {
   }
 
   /** Where a 3-way decision comes from: the tree loaded in the worker, or a cached snapshot (EVs included). */
-  interface ThreeCtx { seats: readonly string[]; config: MultiwayConfig; expl: number; potType?: string; evs?: Float32Array[] }
+  interface ThreeCtx { seats: readonly string[]; config: MultiwayConfig; expl: number; potType?: string; evs?: Float32Array[]; onDone?: (chosen: number) => void }
   const liveThreeCtx = (): ThreeCtx => ({ seats: threeWay!.preset.positions, config: threeWay!.config, expl: threeWay!.expl, potType: threeWay!.preset.potType });
 
   /** A due 3-way review served from the background cache (issue #50): no solve, a new board of the same texture. */
@@ -842,8 +844,10 @@ export function trainerView(): HTMLElement {
         lines.push(`3-way: the solver plays ${best.label} ${pct(best.freq, 0)} of the time with this hand.`);
         return lines;
       })();
+      if (hand) hand.decisions.push({ grade, loss });
+      const done = ctx.onDone;
       showResult({ grade, label: d?.grade ? GRADE_LABEL[d.grade] : undefined, decisionId: d?.id, options, chosen: i, review: false, explain, street: st, position: seats[hero],
-        note: `EV loss: ${fmt(loss, 2)} bb (${fmt(lossPct, 2)}% of pot) · 3-way`, next: { label: 'Next hand', run: next } });
+        note: `EV loss: ${fmt(loss, 2)} bb (${fmt(lossPct, 2)}% of pot) · 3-way`, next: done ? { label: 'Continue hand', run: () => done(i) } : { label: 'Next hand', run: next } });
     };
     renderQuestion(`${st} · 3-way · you are ${seats[hero]} · pot ${fmt(v.pot, 2)} bb`, line.length ? line.join(' → ') : `Start of the ${st.toLowerCase()}.`, table, options, answer, false, undefined, [], null);
   }
@@ -1049,6 +1053,87 @@ export function trainerView(): HTMLElement {
     const loss = st.decisions.reduce((a, d) => a + d.loss, 0);
     const count = (g: Grade) => st.decisions.filter((d) => d.grade === g).length;
     clear(stage, h('div', { class: 'q-title' }, 'Hand complete'), h('div', { class: 'q-scenario' }, st.line.join(' → ')), tw,
+      h('div', { class: 'hand-summary' },
+        h('div', { class: 'stat-tiles' }, tile('Decisions', String(st.decisions.length)), tile('Total EV loss', `${fmt(loss, 2)} bb`),
+          tile('Good / misses', `${count('perfect') + count('good')} / ${count('inaccuracy') + count('mistake')}`)),
+        h('p', { class: 'muted' }, 'The result comes from one random runout; judge your decisions by EV loss, not by who won the pot.'),
+        h('button', { class: 'primary', onclick: next }, 'Next hand ⏎')));
+    keyHandler = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); next(); } };
+  }
+
+  // ------------------------------------------------- 3-way full hands (issue #50)
+  async function startFullHand3() {
+    clear(stage, h('p', { class: 'muted' }, 'Dealing…'));
+    const tw = threeWay!, seats = tw.preset.positions;
+    const root = await node3([]);
+    for (let tries = 0; tries < 20; tries++) {
+      const hero = Math.floor(Math.random() * 3), idx: number[] = [], cards: number[][] = [], dead: number[] = [];
+      for (const q of [hero, ...[0, 1, 2].filter((x) => x !== hero)]) {
+        const w = Float32Array.from(root.reach[q], (r, j) => (comboCards(root.hands[q][j]).some((c) => dead.includes(c)) ? 0 : r));
+        const i = weightedPick(w);
+        if (i < 0) break;
+        idx[q] = i; cards[q] = comboCards(root.hands[q][i]); dead.push(...cards[q]);
+      }
+      if (dead.length < 6) continue;
+      hand = { path: [], hero, hi: idx[hero], vi: -1, heroCards: cards[hero], villCards: [], three: { idx, cards }, line: [], decisions: [], lastActor: -1,
+        record: { id: newHandId(), t: Date.now(), kind: 'full', title: `Full hand · 3-way · ${seats[hero]} · ${cardsToString(cards[hero])}`, steps: [] } };
+      return advance3();
+    }
+    clear(stage, h('p', { class: 'err' }, 'Could not deal a 3-way hand from this spot.'));
+  }
+
+  /** Plays opponents by their solver strategy for the dealt hands until the hero acts or the hand ends. */
+  async function advance3() {
+    const st = hand!, three = st.three!, seats = threeWay!.preset.positions;
+    for (let guard = 0; guard < 60; guard++) {
+      const v = await node3(st.path);
+      if (v.kind === 'action' && v.player === st.hero) {
+        return presentMultiway(v, st.path, st.line, st.hero, st.hi, { ...liveThreeCtx(), onDone: (chosen) => {
+          st.line.push(`${seats[st.hero]} ${v.actions[chosen].label}`); st.path.push(chosen); st.lastActor = st.hero; void advance3();
+        } });
+      }
+      if (v.kind === 'action') {
+        const n = v.hands[v.player].length, i = three.idx[v.player];
+        const a = Math.max(0, weightedPick(v.actions.map((_, ai) => v.strategy![ai * n + i])));
+        st.line.push(`${seats[v.player]} ${v.actions[a].label}`);
+        st.path.push(a); st.lastActor = v.player;
+        continue;
+      }
+      if (v.kind === 'chance') {
+        const dead = three.cards.flat(), live = v.cards.filter((c) => !dead.includes(c));
+        const c = live[Math.floor(Math.random() * live.length)];
+        st.line.push(`River ${cardToString(c)}`);
+        st.path.push(c);
+        continue;
+      }
+      return finishHand3(v);
+    }
+  }
+
+  function finishHand3(v: MultiNodeView) {
+    const st = hand!, three = st.three!, tw = threeWay!, seats = tw.preset.positions as Seat[], cfg = tw.config;
+    const live = [0, 1, 2].filter((q) => v.live & (1 << q));
+    let banner: string, winners = live;
+    if (live.length === 1) banner = `${seats[live[0]]} wins ${fmt(v.pot, 1)} bb`;
+    else {
+      const str = live.map((q) => evaluate([...three.cards[q], ...v.board])), best = Math.max(...str);
+      winners = live.filter((_, i) => str[i] === best);
+      banner = winners.length === 1 ? `${seats[winners[0]]} wins ${fmt(v.pot, 1)} bb` : `${winners.map((q) => seats[q]).join(' and ')} split ${fmt(v.pot, 1)} bb`;
+    }
+    const tseats: TableState['seats'] = {};
+    for (const s of SEATS) tseats[s] = { status: 'folded', stack: 100 };
+    const base = cfg.startingPot / 3;
+    [0, 1, 2].forEach((q) => {
+      const isLive = live.includes(q);
+      tseats[seats[q]] = { status: q === st.hero ? 'hero' : isLive ? 'villain' : 'folded', stack: cfg.effectiveStack - (v.invested[q] - base) + (winners.includes(q) ? v.pot / winners.length : 0),
+        cards: q !== st.hero && isLive && live.length > 1 ? three.cards[q] : undefined };
+    });
+    const table: TableState = { hero: seats[st.hero], seats: tseats, pot: v.pot, board: v.board, heroCards: three.cards[st.hero], banner };
+    const wrap = h('div', { class: 'table-wrap' }); wrap.append(renderTable(table));
+    st.record.end = { table, banner, line: st.line.join(' → ') };
+    saveHand(st.record);
+    const loss = st.decisions.reduce((a, d) => a + d.loss, 0), count = (g: Grade) => st.decisions.filter((d) => d.grade === g).length;
+    clear(stage, h('div', { class: 'q-title' }, 'Hand complete'), h('div', { class: 'q-scenario' }, st.line.join(' → ') || 'No action'), wrap,
       h('div', { class: 'hand-summary' },
         h('div', { class: 'stat-tiles' }, tile('Decisions', String(st.decisions.length)), tile('Total EV loss', `${fmt(loss, 2)} bb`),
           tile('Good / misses', `${count('perfect') + count('good')} / ${count('inaccuracy') + count('mistake')}`)),

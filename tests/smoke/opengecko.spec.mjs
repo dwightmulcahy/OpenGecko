@@ -380,3 +380,23 @@ test('solver tab: a 3-way turn solves and deals a river card', async ({ page }) 
   await page.locator('.multiway .card-picker button:enabled').first().click();
   await expect(page.locator('.multiway .board .card')).toHaveCount(5);
 });
+
+test('3-way full hands play to the end against two solver opponents', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Random', exact: true }).click();
+  await page.getByLabel('Drill').selectOption('postflop');
+  await page.getByRole('button', { name: /River · 3-way · BTN open, SB and BB call/ }).click();
+  await expect(page.locator('.q-title').first()).toContainText('3-way', { timeout: 90_000 });
+  await page.getByLabel('Play full hands').check();
+  for (let i = 0; i < 8; i++) {
+    const done = page.locator('.q-title', { hasText: 'Hand complete' });
+    await expect(page.locator('.drill .act:enabled').first().or(done)).toBeVisible({ timeout: 20_000 });
+    if (await done.isVisible()) break;
+    await page.locator('.drill .act:enabled').first().click();
+    await page.getByRole('button', { name: /Continue hand/ }).click();
+  }
+  await expect(page.locator('.q-title', { hasText: 'Hand complete' })).toBeVisible();
+  await expect(page.locator('.hand-summary')).toContainText('Decisions');
+  await expect(page.locator('svg text', { hasText: /wins|split/ }).first()).toBeVisible();
+});
