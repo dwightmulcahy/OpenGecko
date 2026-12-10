@@ -2,6 +2,7 @@ import { parseCards } from '../engine/cards';
 import { parseRange, rangeToString } from '../engine/range';
 import { parseSizes, type SolverConfig, type Street, type StreetSizes } from '../engine/solver';
 import type { Seat } from '../ui/table';
+import type { MultiwayConfig } from '../engine/multiway';
 import { getCharts } from '../ui/store';
 import { resolveSpot } from './charts';
 
@@ -59,5 +60,32 @@ export function presetConfig(p: SpotPreset, board = p.board): SolverConfig {
     board: parseCards(board), ranges: [parseRange(p.oop), parseRange(p.ip)], startingPot: p.pot, effectiveStack: p.stack,
     sizes, raiseCap: p.cap, allInThreshold: 0.15,
     ...(p.tournament ? { icm: { stacks: [p.stack, p.stack, ...p.tournament.others], payouts: p.tournament.payouts, players: [0, 1] as [number, number] } } : {}),
+  };
+}
+
+// ------------------------------------------------------------------ 3-way (issue #4)
+
+/** A preset 3-way river spot. Ranges and sizes are in action order. */
+export interface MultiwayPreset {
+  name: string; board: string; pot: number; stack: number;
+  ranges: [string, string, string];
+  positions: [Seat, Seat, Seat];
+  /** [bet, raise] per player. */
+  sizes: [[string, string], [string, string], [string, string]];
+  cap: number;
+}
+
+export const MULTIWAY_PRESETS = (): MultiwayPreset[] => [
+  {
+    name: 'River · 3-way · BTN open, SB and BB call', board: 'Ks9d5c3h2s', pot: 7.5, stack: 97.5,
+    ranges: ['88-55,A5s-A3s,KTs,QTs,JTs,T9s,98s,87s', '99-66,A9s-A6s,K9s,Q9s,J9s,T8s,97s,76s', 'TT-77,AJs-ATs,KQs,KJs,QJs,AJo,KQo'],
+    positions: ['SB', 'BB', 'BTN'], sizes: [['50', '3x'], ['50', '3x'], ['50', '3x']], cap: 1,
+  },
+];
+
+export function multiwayConfig(p: MultiwayPreset, board = p.board): MultiwayConfig {
+  return {
+    board: parseCards(board), ranges: p.ranges.map((r) => parseRange(r)) as MultiwayConfig['ranges'], startingPot: p.pot, effectiveStack: p.stack,
+    sizes: p.sizes.map(([b, r]) => ({ bet: parseSizes(b, false), raise: parseSizes(r, true) })) as MultiwayConfig['sizes'], raiseCap: p.cap,
   };
 }

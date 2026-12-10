@@ -52,3 +52,11 @@ Measured with Node on one core. Turn and flop 3-way solves aren't supported. The
 - **Chips are conserved:** the three root values sum to 0.
 - **Convergence:** exploitability falls, and is reported per player.
 - **Errors:** bad input is rejected.
+
+## In the app
+
+- **Solver tab → 3 players.** River only: a 5-card board, three seats and ranges in action order (first to act, second, last), one bet/raise size set shared by all players. The browser walks the tree, shows each player's investment or fold, and paints the acting player's strategy (or any player's range) on the grid.
+- **Trainer → Postflop → "River · 3-way · BTN open, SB and BB call".** Solves in ~10 s (200 iterations or 0.3% of pot for the worst player). Decisions are dealt by walking the average strategy and stopping at a random node; the hero is whoever acts there. Grading uses `actionEVs` (EV loss as % of pot); decisions are captured with `spot.players`, `spotGroup: '3-way'` and the family tag `3way`. The table shows both opponents, their bets and folds.
+- Loading any heads-up tree (Solver or Trainer) replaces the 3-way tree in the worker; the trainer then falls back to the heads-up spot picker.
+
+Not yet: 3-way flop/turn trees, unequal stacks, full 3-way hands in "Play full hands", and 3-way spots in the variation cache.

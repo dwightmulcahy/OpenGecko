@@ -311,3 +311,28 @@ test('solver tab: tournament (ICM) context solves and reports $EV', async ({ pag
   await expect(page.locator('.solve-status')).toContainText('Done', { timeout: 60_000 });
   await expect(page.locator('.pstat').first()).toContainText('$EV Δ');
 });
+
+test('3-way river drill shows both opponents and records a 3-way decision', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Random', exact: true }).click();
+  await page.getByLabel('Drill').selectOption('postflop');
+  await page.getByRole('button', { name: /3-way/ }).click();
+  await expect(page.locator('.q-title').first()).toContainText('3-way', { timeout: 90_000 });
+  await page.locator('.drill .act:enabled').first().click();
+  await expect(page.locator('.q-result')).toContainText('3-way');
+  const d = await page.evaluate(() => JSON.parse(localStorage.getItem('opengecko.learning.v1')).decisions.at(-1));
+  expect(d.spot.spotGroup).toBe('3-way');
+  expect(d.spot.players).toBeGreaterThanOrEqual(2);
+});
+
+test('solver tab: 3 players solves a river and browses the strategy', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto('/#solver');
+  await page.getByRole('button', { name: '3 players' }).click();
+  await page.getByRole('button', { name: 'Solve 3-way' }).click();
+  await expect(page.locator('.multiway .solve-status')).toContainText('Done', { timeout: 90_000 });
+  await expect(page.locator('.multiway .to-act')).toContainText('to act');
+  await page.locator('.multiway .act').first().click();
+  await expect(page.locator('.multiway .crumb')).toHaveCount(2);
+});

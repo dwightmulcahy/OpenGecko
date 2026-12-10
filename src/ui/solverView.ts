@@ -9,6 +9,7 @@ import { CardsInput, cardPicker } from './cardsUi';
 import { solverClient } from './client';
 import { PLAYER, STREET, actionColor, session } from './session';
 import { SEATS, type Seat } from './table';
+import { multiwayPanel } from './multiwayView';
 
 export function solverView(): HTMLElement {
   // ------------------------------------------------------------ config
@@ -224,14 +225,26 @@ export function solverView(): HTMLElement {
   }
 
   session.listeners.add(() => {
-    if (session.source === 'solver') return;
+    if (session.source === 'solver' || session.source === 'solver3') return;
+    if (session.source === 'trainer3') { clear(browser, h('p', { class: 'muted' }, 'The Trainer loaded a 3-way spot; switch to 3 players and solve to browse one here.')); return; }
     if (session.solved) {
       status.textContent = `Showing a spot loaded by the Trainer (exploitability ${session.exploitabilityPct.toFixed(2)}% of pot).`;
       path = []; crumbs = []; showNode();
     } else clear(browser, h('p', { class: 'muted' }, 'Solving…'));
   });
 
-  return h('section', { class: 'view solver' },
+  // 2 or 3 players: the 3-way setup is river only (issue #4)
+  let three: HTMLElement | null = null;
+  const two = h('div', { class: 'heads-up' });
+  const playersSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Players' }, ...[2, 3].map((n) => h('button', {
+    class: n === 2 ? 'on' : '', onclick: (e: Event) => {
+      playersSeg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === e.currentTarget));
+      if (n === 3 && !three) { three = multiwayPanel(); two.after(three); }
+      two.style.display = n === 2 ? '' : 'none';
+      if (three) three.style.display = n === 3 ? '' : 'none';
+    },
+  }, `${n} players`)));
+  two.append(
     h('div', { class: 'panel config' },
       h('div', { class: 'row wrap' }, field('Example', exampleSel), field('Board', board.el), field('Pot', pot), field('Eff. stack', stack), field('OOP seat', oopSeat), field('IP seat', ipSeat)),
       h('div', { class: 'ranges2' }, oop.el, ip.el),
@@ -242,4 +255,5 @@ export function solverView(): HTMLElement {
         h('div', { class: 'row wrap' }, field('Raise cap / street', cap), field('Add all-in below SPR', allin), field('Max iterations', iters), field('Target exploitability %', target), field('Memory limit MB', memLimit))),
       h('div', { class: 'row' }, solveBtn, stopBtn, progressBar), status),
     h('div', { class: 'panel' }, browser));
+  return h('section', { class: 'view solver' }, h('div', { class: 'row' }, playersSeg), two);
 }
