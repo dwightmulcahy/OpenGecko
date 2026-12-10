@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { COMBO_C1, COMBO_C2, parseCards } from '../../src/engine/cards';
 import { evaluate } from '../../src/engine/evaluator';
 import { parseRange } from '../../src/engine/range';
-import { MultiwaySolver, type MultiwayConfig } from '../../src/engine/multiway';
+import { MultiwaySolver, sidePots, type MultiwayConfig } from '../../src/engine/multiway';
 import { parseSizes } from '../../src/engine/solver';
 
 const sz = (bet: string, raise = '') => ({ bet: parseSizes(bet, false), raise: parseSizes(raise, true) });
@@ -105,11 +105,20 @@ describe('3-way showdown sweep (issue #52)', () => {
       const w = reach[o1][j] * reach[o2][k];
       const str: Record<number, number> = { [p]: st(p, h), [o1]: st(o1, j), [o2]: st(o2, k) };
       const lv = [0, 1, 2].filter((q) => live & (1 << q));
+      // pay out chip by chip from the bottom: each slice of every player's investment goes to the
+      // best live hand among players who put in at least that much (independent of sidePots())
       let u = -inv[p];
-      if (live & (1 << p)) {
-        const best = Math.max(...lv.map((q) => str[q])), win = lv.filter((q) => str[q] === best);
-        if (lv.length === 1 || win.includes(p)) u += pot / (lv.length === 1 ? 1 : win.length);
+      const cuts = [...new Set([0, ...inv, ...lv.map((q) => inv[q])])].sort((x, y) => x - y);
+      for (let c = 1; c < cuts.length; c++) {
+        const lo = cuts[c - 1], hi = cuts[c];
+        const slice = [0, 1, 2].reduce((t, q) => t + Math.max(0, Math.min(inv[q], hi) - lo), 0);
+        let elig = lv.filter((q) => inv[q] >= hi);
+        if (!elig.length) elig = lv.filter((q) => inv[q] === Math.max(...lv.map((x) => inv[x]))); // folded excess: top live investor
+        if (!elig.includes(p)) continue;
+        const best = Math.max(...elig.map((q) => str[q])), win = elig.filter((q) => str[q] === best);
+        if (elig.length === 1 || win.includes(p)) u += slice / (elig.length === 1 ? 1 : win.length);
       }
+      void pot;
       out[h] += w * u;
     }
     return out;
@@ -183,5 +192,40 @@ describe('3-way turn (issue #52)', () => {
     // EVs are finite for hands in range at the root, and normalized like chips per hand
     const evs = s.actionEVs([]);
     expect(evs[0].some((x) => Number.isFinite(x))).toBe(true);
+  }, 60_000);
+});
+
+describe('unequal stacks and side pots (issue #51)', () => {
+  it('splits main and side pots by investment level', () => {
+    // short stack all-in for 10 behind (12 in), both deep players put in 42
+    expect(sidePots(0b111, [12, 42, 42])).toEqual([{ amount: 36, mask: 0b111 }, { amount: 60, mask: 0b110 }]);
+    // P2 folds after putting in 20: its chips feed both layers it reached
+    expect(sidePots(0b011, [12, 42, 20])).toEqual([{ amount: 36, mask: 0b011 }, { amount: 38, mask: 0b010 }]);
+    // equal investments: one pot
+    expect(sidePots(0b111, [20, 20, 20])).toEqual([{ amount: 60, mask: 0b111 }]);
+  });
+  const short = () => new MultiwaySolver(cfg('Ks9d5c3h2s', 'AK,KQs,99,A5s,QJs,T9s', 'KQ,KJs,A9s,T9s,JTs,99', 'AK,AQs,T9s,J9s,98s,55',
+    { startingPot: 6, stacks: [10, 50, 50], sizes: [sz('allin'), sz('50', 'allin'), sz('50', 'allin')], raiseCap: 1 }));
+  it('caps the short stack and lets the deep players keep betting', () => {
+    const s = short(), root = s.root as N;
+    expect(root.actions!.map((a) => a.label)).toEqual(['Check', 'All-in 10']);
+    const vsShove = root.children![1] as N; // P1 facing the short all-in
+    expect(vsShove.actions!.map((a) => a.label)).toEqual(['Fold', 'Call', 'All-in 50']);
+    const p2 = vsShove.children![1] as N; // P1 called; P2 can still raise to isolate P1
+    expect(p2.player).toBe(2);
+    expect(p2.actions!.map((a) => a.label)).toEqual(['Fold', 'Call', 'All-in 50']);
+    // short all-in, P1 folds: P2 can't raise (only the short stack is left to respond, and it's all-in)
+    const p2b = vsShove.children![0] as N;
+    expect(p2b.actions!.map((a) => a.label)).toEqual(['Fold', 'Call']);
+    // check, P1 bets 50% of 6 = 3: P2 can shove over it (P1 can still respond)
+    const p2c = (root.children![0] as N).children![1] as N;
+    expect(p2c.actions!.map((a) => a.label)).toEqual(['Fold', 'Call', 'All-in 50']);
+  });
+  it('conserves chips and converges with a short stack', () => {
+    const s = short();
+    const r = s.solve(300, 0.3);
+    const rv = s.rootValues();
+    expect(Math.abs(rv[0] + rv[1] + rv[2])).toBeLessThan(1e-3);
+    expect(r.exploitabilityPct).toBeLessThan(0.5);
   }, 60_000);
 });

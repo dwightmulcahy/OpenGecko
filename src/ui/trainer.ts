@@ -5,7 +5,7 @@ import type { MultiNodeView, NodeView } from '../engine/worker';
 import type { EquityResult } from '../engine/equity';
 import { ACTION_COLORS, resolveSpot, type ChartSpot } from '../data/charts';
 import { MULTIWAY_PRESETS, SPOT_PRESETS, isIcmPreset, multiwayConfig, presetConfig, type MultiwayPreset } from '../data/spots';
-import type { MultiwayConfig } from '../engine/multiway';
+import { sidePots, stacksOf, type MultiwayConfig } from '../engine/multiway';
 import { cardChip, clear, fmt, h, pct, toast } from './dom';
 import { RangeGrid, heat } from './grid';
 import { equityClient, solverClient } from './client';
@@ -809,7 +809,7 @@ export function trainerView(): HTMLElement {
     [0, 1, 2].forEach((q) => {
       const live = !!(v.live & (1 << q));
       const bet = Math.max(0, v.invested[q] - streetStart);
-      tseats[seats[q]] = { status: q === hero ? 'hero' : live ? 'villain' : 'folded', stack: cfg.effectiveStack - (v.invested[q] - base), bet: live ? bet || undefined : undefined, action: q === hero ? undefined : lastBy(seats[q]) };
+      tseats[seats[q]] = { status: q === hero ? 'hero' : live ? 'villain' : 'folded', stack: stacksOf(cfg)[q] - (v.invested[q] - base), bet: live ? bet || undefined : undefined, action: q === hero ? undefined : lastBy(seats[q]) };
     });
     const middle = v.pot - [0, 1, 2].reduce((t, q) => t + (v.live & (1 << q) ? Math.max(0, v.invested[q] - streetStart) : 0), 0);
     const table: TableState = { hero: seats[hero], seats: tseats, pot: middle, board: v.board, heroCards, toAct: seats[hero] };
@@ -824,7 +824,7 @@ export function trainerView(): HTMLElement {
       const d = capture(() => ({
         kind: 'postflop', sessionId, mode: trainingMode(), selection: selection(), ...variationFields(), key: `3w:${cardsToString(cfg.board)}:${path.join('.')}:${hero}:${k}`, family: fam,
         actions: actionsOf(options), chosen: i, normPot: v.pot,
-        spot: { heroPos: seats[hero], villainPos: villains.map((q) => seats[q]).join('+'), players: popcount3(v.live), effStackBb: cfg.effectiveStack, potBb: v.pot, board: [...v.board], line: [...line],
+        spot: { heroPos: seats[hero], villainPos: villains.map((q) => seats[q]).join('+'), players: popcount3(v.live), effStackBb: Math.min(...stacksOf(cfg)), potBb: v.pot, board: [...v.board], line: [...line],
           facingBb: facing, heroCards, handClass: heroClass, spotGroup: '3-way' },
         decisionMs: decisionMs(), priorEncounters: encountersOf(`postflop:${fam.join(':')}`),
         solver: { engine: 'dcfr-3way', version: '1', configHash: configHash({ board: cfg.board, pot: cfg.startingPot }), exploitabilityPct: ctx.expl },
@@ -1113,19 +1113,25 @@ export function trainerView(): HTMLElement {
   function finishHand3(v: MultiNodeView) {
     const st = hand!, three = st.three!, tw = threeWay!, seats = tw.preset.positions as Seat[], cfg = tw.config;
     const live = [0, 1, 2].filter((q) => v.live & (1 << q));
-    let banner: string, winners = live;
-    if (live.length === 1) banner = `${seats[live[0]]} wins ${fmt(v.pot, 1)} bb`;
-    else {
-      const str = live.map((q) => evaluate([...three.cards[q], ...v.board])), best = Math.max(...str);
-      winners = live.filter((_, i) => str[i] === best);
-      banner = winners.length === 1 ? `${seats[winners[0]]} wins ${fmt(v.pot, 1)} bb` : `${winners.map((q) => seats[q]).join(' and ')} split ${fmt(v.pot, 1)} bb`;
-    }
+    // pay each pot (main and side pots when stacks differ) to the best hand among the players eligible for it
+    const str = [0, 1, 2].map((q) => (live.includes(q) ? evaluate([...three.cards[q], ...v.board]) : -1));
+    const won = [0, 0, 0], parts: string[] = [];
+    const pots = sidePots(v.live, v.invested);
+    pots.forEach((pt, k) => {
+      const elig = live.filter((q) => pt.mask & (1 << q)), best = Math.max(...elig.map((q) => str[q]));
+      const ws = elig.length === 1 ? elig : elig.filter((q) => str[q] === best);
+      ws.forEach((q) => { won[q] += pt.amount / ws.length; });
+      if (k > 0 && elig.length === 1) { parts.push(`${seats[elig[0]]} gets ${fmt(pt.amount, 1)} bb back (uncalled)`); return; }
+      const name = pots.length === 1 ? '' : k === 0 ? ' the main pot' : ' the side pot';
+      parts.push(`${ws.map((q) => seats[q]).join(' and ')} ${ws.length > 1 ? 'split' : 'wins'}${name} ${fmt(pt.amount, 1)} bb`);
+    });
+    const banner = parts.join(' · ');
     const tseats: TableState['seats'] = {};
     for (const s of SEATS) tseats[s] = { status: 'folded', stack: 100 };
-    const base = cfg.startingPot / 3;
+    const base = cfg.startingPot / 3, stk = stacksOf(cfg);
     [0, 1, 2].forEach((q) => {
       const isLive = live.includes(q);
-      tseats[seats[q]] = { status: q === st.hero ? 'hero' : isLive ? 'villain' : 'folded', stack: cfg.effectiveStack - (v.invested[q] - base) + (winners.includes(q) ? v.pot / winners.length : 0),
+      tseats[seats[q]] = { status: q === st.hero ? 'hero' : isLive ? 'villain' : 'folded', stack: stk[q] - (v.invested[q] - base) + won[q],
         cards: q !== st.hero && isLive && live.length > 1 ? three.cards[q] : undefined };
     });
     const table: TableState = { hero: seats[st.hero], seats: tseats, pot: v.pot, board: v.board, heroCards: three.cards[st.hero], banner };
