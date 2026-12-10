@@ -253,8 +253,9 @@ test('turn reviews are solved in the background and served from the cache', asyn
   await expect(page.locator('.verdict')).toBeVisible();
   await expect.poll(() => page.evaluate(() => new Promise((res) => {
     const r = indexedDB.open('opengecko-variations');
-    r.onsuccess = () => { try { const t = r.result.transaction('meta', 'readonly').objectStore('meta').getAll(); t.onsuccess = () => res(t.result.some((x) => x.familyKey === 'postflop:turn:BB:start:K-r')); } catch { res(false); } };
-    r.onerror = () => res(false);
+    r.onupgradeneeded = () => r.transaction.abort(); // don't create the DB before the app does
+    r.onsuccess = () => { try { const t = r.result.transaction('meta', 'readonly').objectStore('meta').getAll(); t.onsuccess = () => { res(t.result.some((x) => x.familyKey === 'postflop:turn:BB:start:K-r')); r.result.close(); }; } catch { r.result.close(); res(false); } };
+    r.onerror = (e) => { e.preventDefault(); res(false); };
   })), { timeout: 120_000, intervals: [2000] }).toBe(true);
   await page.getByLabel('Drill').selectOption('any');
   await page.getByRole('button', { name: 'Review mistakes', exact: true }).click();
