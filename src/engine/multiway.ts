@@ -23,8 +23,10 @@ export interface MultiwayConfig {
   ranges: [Range, Range, Range];
   /** Pot before the river; each player contributed a third. */
   startingPot: number;
-  /** Equal effective stack behind for all three. */
+  /** Stack behind for all three (used when `stacks` is absent). */
   effectiveStack: number;
+  /** Each player's stack behind, in action order (issue #51); overrides `effectiveStack`. */
+  stacks?: [number, number, number];
   /** Per player, in action order. */
   sizes: [{ bet: BetSize[]; raise: BetSize[] }, { bet: BetSize[]; raise: BetSize[] }, { bet: BetSize[]; raise: BetSize[] }];
   raiseCap: number;
@@ -37,12 +39,43 @@ interface ActionNode {
   regrets: Float32Array | null; cumStrat: Float32Array | null;
   pot: number; invested: [number, number, number]; live: number;
 }
-interface TerminalNode { t: K.Terminal; live: number; invested: [number, number, number]; pot: number; card: number }
+/** `layers`: main and side pots (amount, eligible players); built once per terminal. */
+interface TerminalNode { t: K.Terminal; live: number; invested: [number, number, number]; pot: number; card: number; layers?: Pot[] }
 /** Deals the river (issue #52): one child per card not on the board. */
 interface ChanceNode { t: K.Chance; cards: number[]; children: Node[]; live: number; invested: [number, number, number]; pot: number; card: number }
 type Node = ActionNode | TerminalNode | ChanceNode;
 
 export interface MultiwayProgress { iteration: number; exploitability: [number, number, number]; exploitabilityPct: number; ms: number }
+
+/** A pot and the bitmask of live players who can win it. */
+export interface Pot { amount: number; mask: number }
+/**
+ * Main and side pots from each player's total investment (issue #51): one layer per distinct
+ * investment level of a live player; each layer is won by the best hand among live players who
+ * reached it. Folded players' chips go into the layers they reached.
+ */
+export function sidePots(live: number, invested: readonly number[]): Pot[] {
+  const levels = [...new Set([0, 1, 2].filter((q) => live & (1 << q)).map((q) => Math.round(invested[q] * 1e6) / 1e6))].sort((a, b) => a - b);
+  const pots: Pot[] = [];
+  let prev = 0;
+  for (const L of levels) {
+    let amount = 0, mask = 0;
+    for (let q = 0; q < 3; q++) {
+      amount += Math.max(0, Math.min(invested[q], L) - Math.min(invested[q], prev));
+      if (live & (1 << q) && invested[q] >= L - 1e-6) mask |= 1 << q;
+    }
+    if (amount > 1e-12) pots.push({ amount, mask });
+    prev = L;
+  }
+  // chips above the top live level (cannot happen with capped bets) go to the top pot
+  const rest = invested.reduce((t, x) => t + Math.max(0, x - prev), 0);
+  if (rest > 1e-9 && pots.length) pots[pots.length - 1].amount += rest;
+  return pots;
+}
+
+/** Each player's stack behind at the start (issue #51). */
+export const stacksOf = (cfg: Pick<MultiwayConfig, 'effectiveStack' | 'stacks'>): [number, number, number] =>
+  (cfg.stacks ? [...cfg.stacks] : [cfg.effectiveStack, cfg.effectiveStack, cfg.effectiveStack]) as [number, number, number];
 
 const popcount = (m: number) => (m & 1) + ((m >> 1) & 1) + ((m >> 2) & 1);
 
@@ -70,6 +103,8 @@ export class MultiwaySolver {
   private readonly sets = Array.from({ length: 6 }, () => newSet());
   private readonly pairs = Array.from({ length: 5 }, () => ({ Q: 0, D: 0 }));
   private readonly c = new Float64Array(NUM_COMBOS);
+  private readonly winBuf = Array.from({ length: 4 }, () => new Float64Array(NUM_COMBOS));
+  private readonly acc = new Float64Array(NUM_COMBOS);
   private tripleCount = 0;
   private iteration = 0;
   actionNodeCount = 0;
@@ -79,6 +114,7 @@ export class MultiwaySolver {
     if (cfg.board.length !== 4 && cfg.board.length !== 5) throw new Error('The 3-way solver handles turn and river spots (4 or 5 board cards)');
     if (new Set(cfg.board).size !== cfg.board.length) throw new Error('Duplicate board cards');
     if (!(cfg.startingPot > 0) || !(cfg.effectiveStack >= 0)) throw new Error('Bad pot or stack');
+    if (cfg.stacks && (cfg.stacks.length !== 3 || cfg.stacks.some((x) => !(x > 0)))) throw new Error('Each stack must be positive');
     this.cfg = cfg;
     for (let p = 0; p < 3; p++) {
       const ks: number[] = [];
@@ -105,7 +141,7 @@ export class MultiwaySolver {
     this.tripleCount = Math.round(cnt.reduce((a, b) => a + b, 0));
     if (!this.tripleCount) throw new Error('No card-compatible hand combinations');
     const third = cfg.startingPot / 3;
-    this.root = this.build(0, [0, 0, 0], [third, third, third], 0b111, 0b111, 0, cfg.effectiveStack, -1);
+    this.root = this.build(0, [0, 0, 0], [third, third, third], 0b111, 0b111, 0, stacksOf(cfg), -1);
   }
 
   /** Strengths and strength order for the board after `card` (-1: the configured river board). */
@@ -135,40 +171,47 @@ export class MultiwaySolver {
   get triples() { return this.tripleCount; }
 
   // ------------------------------------------------------------------ tree
-  private build(player: number, to: [number, number, number], start: [number, number, number], live: number, pending: number, raises: number, stack: number, card: number): Node {
+  /** `stk`: each player's stack behind at the start of this street; `to`: chips put in on this street. */
+  private build(player: number, to: [number, number, number], start: [number, number, number], live: number, pending: number, raises: number, stk: [number, number, number], card: number): Node {
     const invested: [number, number, number] = [start[0] + to[0], start[1] + to[1], start[2] + to[2]];
     const pot = invested[0] + invested[1] + invested[2];
-    if (popcount(live) === 1) return { t: K.Terminal, live, invested, pot, card };
+    const terminal = (c: number): TerminalNode => ({ t: K.Terminal, live, invested, pot, card: c, layers: sidePots(live, invested) });
+    if (popcount(live) === 1) return terminal(card);
     if (pending === 0) {
-      // turn closed: deal the river; equal stacks, so every live player put in the same amount
+      // turn closed: deal the river; players who are all-in can't act on it
       if (this.cfg.board.length === 4 && card < 0) {
-        const left = stack - Math.max(...to), cards: number[] = [], children: Node[] = [];
+        const left: [number, number, number] = [stk[0] - to[0], stk[1] - to[1], stk[2] - to[2]], cards: number[] = [], children: Node[] = [];
         let canAct = 0;
-        for (let q = 0; q < 3; q++) if (live & (1 << q) && left > 1e-9) canAct |= 1 << q;
+        for (let q = 0; q < 3; q++) if (live & (1 << q) && left[q] > 1e-9) canAct |= 1 << q;
         for (let c = 0; c < 52; c++) {
           if (this.cfg.board.includes(c)) continue;
           cards.push(c);
           const first = [0, 1, 2].find((q) => canAct & (1 << q)) ?? 0;
-          children.push(popcount(canAct) >= 2 ? this.build(first, [0, 0, 0], invested, live, canAct, 0, left, c) : { t: K.Terminal, live, invested, pot, card: c });
+          children.push(popcount(canAct) >= 2 ? this.build(first, [0, 0, 0], invested, live, canAct, 0, left, c) : terminal(c));
         }
         return { t: K.Chance, cards, children, live, invested, pot, card };
       }
-      return { t: K.Terminal, live, invested, pot, card };
+      return terminal(card);
     }
-    const maxTo = Math.max(...[0, 1, 2].filter((q) => live & (1 << q)).map((q) => to[q]));
+    const liveQs = [0, 1, 2].filter((q) => live & (1 << q));
+    const maxTo = Math.max(...liveQs.map((q) => to[q]));
     const facing = maxTo - to[player];
-    const allIn = (q: number) => to[q] >= stack - 1e-9;
+    const allIn = (q: number, t = to) => t[q] >= stk[q] - 1e-9;
+    const stack = stk[player];
+    // never put in more than the deepest opponent still in can match
+    const cover = Math.min(stack, Math.max(...liveQs.filter((q) => q !== player).map((q) => stk[q])));
     const nextOf = (pend: number, lv: number, from: number) => {
       for (let d = 1; d <= 3; d++) { const q = (from + d) % 3; if (pend & lv & (1 << q)) return q; }
       return -1;
     };
     const go = (nt: [number, number, number], lv: number, pend: number, r: number) => {
       const nx = nextOf(pend, lv, player);
-      return nx < 0 ? this.build(0, nt, start, lv, 0, r, stack, card) : this.build(nx, nt, start, lv, pend, r, stack, card);
+      return nx < 0 ? this.build(0, nt, start, lv, 0, r, stk, card) : this.build(nx, nt, start, lv, pend, r, stk, card);
     };
+    // after a bet or raise, everyone else still in and not all-in acts again
     const others = (lv: number, me: number, nt: [number, number, number]) => {
       let m = 0;
-      for (let q = 0; q < 3; q++) if (q !== me && lv & (1 << q) && nt[q] < stack - 1e-9) m |= 1 << q;
+      for (let q = 0; q < 3; q++) if (q !== me && lv & (1 << q) && !allIn(q, nt)) m |= 1 << q;
       return m;
     };
     const fmt = (x: number) => (Math.round(x * 100) / 100).toString();
@@ -179,13 +222,13 @@ export class MultiwaySolver {
       const res = new Set<number>();
       for (const s of list) {
         let t: number;
-        if (s.kind === 'allin') t = stack;
+        if (s.kind === 'allin') t = cover;
         else if (!isRaise) t = s.v * pot;
         else if (s.kind === 'mult') t = s.v * maxTo;
         else t = maxTo + s.v * (pot + facing);
         t = Math.round(t * 100) / 100;
-        if (t >= stack * 0.995) t = stack;
-        if (t <= maxTo || (isRaise && t < maxTo + facing && t < stack)) continue;
+        if (t >= cover * 0.995) t = cover;
+        if (t <= maxTo || (isRaise && t < maxTo + facing && t < cover)) continue;
         res.add(t);
       }
       return [...res].sort((x, y) => x - y);
@@ -193,17 +236,18 @@ export class MultiwaySolver {
     const me = 1 << player;
     if (facing <= 1e-9) {
       add({ kind: 'check', amount: 0, label: 'Check' }, go(to, live, pending & ~me, raises));
-      if (!allIn(player)) for (const amt of targets(sizes.bet, false)) {
+      if (!allIn(player) && others(live, player, to)) for (const amt of targets(sizes.bet, false)) {
         const nt: [number, number, number] = [...to] as [number, number, number]; nt[player] = amt;
-        add({ kind: amt >= stack ? 'allin' : 'bet', amount: amt, label: amt >= stack ? `All-in ${fmt(amt)}` : `Bet ${fmt(amt)}` }, go(nt, live, others(live, player, nt), 0));
+        add({ kind: amt >= stack - 1e-9 ? 'allin' : 'bet', amount: amt, label: amt >= stack - 1e-9 ? `All-in ${fmt(amt)}` : `Bet ${fmt(amt)}` }, go(nt, live, others(live, player, nt), 0));
       }
     } else {
       add({ kind: 'fold', amount: 0, label: 'Fold' }, go(to, live & ~me, pending & ~me, raises));
       const ct: [number, number, number] = [...to] as [number, number, number]; ct[player] = Math.min(maxTo, stack);
-      add({ kind: 'call', amount: ct[player], label: 'Call' }, go(ct, live, pending & ~me, raises));
-      if (raises < this.cfg.raiseCap && maxTo < stack) for (const amt of targets(sizes.raise, true)) {
+      add({ kind: 'call', amount: ct[player], label: maxTo > stack + 1e-9 ? `Call all-in ${fmt(stack)}` : 'Call' }, go(ct, live, pending & ~me, raises));
+      // a raise needs chips left over the call and an opponent who can still respond
+      if (raises < this.cfg.raiseCap && maxTo < cover - 1e-9 && others(live, player, ct)) for (const amt of targets(sizes.raise, true)) {
         const nt: [number, number, number] = [...to] as [number, number, number]; nt[player] = amt;
-        add({ kind: amt >= stack ? 'allin' : 'raise', amount: amt, label: amt >= stack ? `All-in ${fmt(amt)}` : `Raise ${fmt(amt)}` }, go(nt, live, others(live, player, nt), raises + 1));
+        add({ kind: amt >= stack - 1e-9 ? 'allin' : 'raise', amount: amt, label: amt >= stack - 1e-9 ? `All-in ${fmt(amt)}` : `Raise ${fmt(amt)}` }, go(nt, live, others(live, player, nt), raises + 1));
       }
     }
     this.actionNodeCount++;
@@ -253,10 +297,34 @@ export class MultiwaySolver {
       for (let h = 0; h < n; h++) out[h] += u * C[h];
       return;
     }
-    // showdown: sweep hero hands by strength; A = opponent hands strictly weaker, L = weaker or equal
-    const { strength: s, ord: ords } = this.rankedAt(node.card);
+    // showdown, pot by pot (side pots when stacks differ): each pot goes to the best hand among the players eligible for it
+    const wins = this.winBuf, acc = this.acc;
+    for (let h = 0; h < n; h++) acc[h] = -inv * C[h];
+    let have = 0;
+    for (const L of node.layers ?? sidePots(node.live, node.invested)) {
+      if (!(L.mask & (1 << p))) continue;
+      const e1 = !!(L.mask & (1 << o1)), e2 = !!(L.mask & (1 << o2)), key = (e1 ? 1 : 0) | (e2 ? 2 : 0);
+      if (!key) { for (let h = 0; h < n; h++) acc[h] += L.amount * C[h]; continue; }
+      if (!(have & (1 << key))) { this.sweepWin(node.card, p, ra, rb, e1, e2, wins[key]); have |= 1 << key; }
+      const w = wins[key];
+      for (let h = 0; h < n; h++) acc[h] += L.amount * w[h];
+    }
+    for (let h = 0; h < n; h++) out[h] += acc[h]; // one Float32 rounding per terminal
+  }
+
+  /**
+   * Hero's share of a pot contested with opponent 1 (e1) and/or opponent 2 (e2), summed over card-disjoint
+   * opponent pairs: sweep hero hands by strength; A = opponent hands strictly weaker, L = weaker or equal.
+   * An opponent not contesting the pot only removes cards (its whole range, F).
+   */
+  private sweepWin(card: number, p: number, ra: Float32Array, rb: Float32Array, live1: boolean, live2: boolean, win: Float64Array) {
+    const o1 = (p + 1) % 3, o2 = (p + 2) % 3, H = this.hands, n = H[p].length;
+    const [F1, F2, A1, L1, A2, L2] = this.sets, [, AA, LA, AL, LL] = this.pairs;
+    for (const st of [A1, L1, A2, L2]) clearSet(st);
+    for (const pr of [AA, LA, AL, LL]) { pr.Q = 0; pr.D = 0; }
+    const t1 = this.touch[p][o1], t2 = this.touch[p][o2], all = () => true;
+    const { strength: s, ord: ords } = this.rankedAt(card);
     const ord = ords[p], sp = s[p], s1 = s[o1], s2 = s[o2], ord1 = ords[o1], ord2 = ords[o2];
-    const live1 = !!(node.live & (1 << o1)), live2 = !!(node.live & (1 << o2));
     let a1 = 0, l1 = 0, a2 = 0, l2 = 0;
     for (let g = 0; g < n;) {
       const sh = sp[ord[g]];
@@ -272,19 +340,17 @@ export class MultiwaySolver {
       const lt1 = (j: number) => s1[j] < sh, le1 = (j: number) => s1[j] <= sh, lt2 = (k: number) => s2[k] < sh, le2 = (k: number) => s2[k] <= sh;
       for (; g < n && sp[ord[g]] === sh; g++) {
         const h = ord[g], x = t1[h], y = t2[h];
-        let win: number;
         if (live1 && live2) {
           const waa = this.disjoint(A1, A2, AA, x, y, lt1, lt2, ra, rb, H[o1], H[o2]), wla = this.disjoint(L1, A2, LA, x, y, le1, lt2, ra, rb, H[o1], H[o2]);
           const wal = this.disjoint(A1, L2, AL, x, y, lt1, le2, ra, rb, H[o1], H[o2]), wll = this.disjoint(L1, L2, LL, x, y, le1, le2, ra, rb, H[o1], H[o2]);
-          win = waa + (wla - waa) / 2 + (wal - waa) / 2 + (wll - wla - wal + waa) / 3;
+          win[h] = waa + (wla - waa) / 2 + (wal - waa) / 2 + (wll - wla - wal + waa) / 3;
         } else if (live1) {
           const wa = this.disjoint(A1, F2, AA, x, y, lt1, all, ra, rb, H[o1], H[o2]), wl = this.disjoint(L1, F2, LA, x, y, le1, all, ra, rb, H[o1], H[o2]);
-          win = wa + (wl - wa) / 2;
+          win[h] = wa + (wl - wa) / 2;
         } else {
           const wa = this.disjoint(F1, A2, AA, x, y, all, lt2, ra, rb, H[o1], H[o2]), wl = this.disjoint(F1, L2, LA, x, y, all, le2, ra, rb, H[o1], H[o2]);
-          win = wa + (wl - wa) / 2;
+          win[h] = wa + (wl - wa) / 2;
         }
-        out[h] += pot * win - inv * C[h];
       }
     }
   }

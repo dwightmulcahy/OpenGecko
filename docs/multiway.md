@@ -35,6 +35,17 @@ A 4-card board adds a **chance node** wherever the turn betting closes with two 
 
 The turn preset (BTN open, SB and BB call, Ks9d5c3h, one 50% bet size, no raises, 42/38/36 combos) has about 3,500 decision nodes. It reaches 0.5% of the pot in about 60 iterations, about 25 s in Node and about 20 s in the browser. Turn 3-way reviews are not background-solved (too heavy for idle time); only river ones are.
 
+## Unequal stacks and side pots (issue #51)
+
+`MultiwayConfig.stacks` gives each player's stack behind; `effectiveStack` fills all three when it's absent.
+
+- **Betting:** a player never puts in more than the deepest opponent still in can match; an "all-in" size means exactly that. A short stack facing a bigger bet can only call all-in for less. All-in players get no more actions, and a player can't bet or raise when nobody left could respond. On turn trees, only players with chips left act on the river.
+- **Payoffs:** `sidePots(live, invested)` splits each terminal into one pot per investment level of a live player. Folded players' chips go into the levels they reached. Each pot goes to the best hand among the live players who reached that level; an uncalled excess goes back to its owner. In the sweep, each pot uses the matching showdown, three-way or hero against one opponent, with the other only removing cards. With equal stacks there's a single pot, and results match the equal-stack solver exactly.
+- **Tests:** payoffs match a chip-by-chip brute force for every live set with investments 10/25/40. Unit tests cover pot layers, the short stack's tree (all-in caps, isolation raises, no raise when only all-in players remain), chip conservation and convergence.
+- **App:** the Solver tab has a stack input per seat. The trainer has a preset with a short-stacked BB (12.5 bb behind) and shows each seat's own stack. Full hands pay out the main and side pots separately and say who gets uncalled chips back.
+
+ICM payoffs for 3-way spots are not implemented.
+
 ## What "solved" means
 
 Three-player poker isn't a two-player zero-sum game, so CFR converges to an approximate equilibrium rather than a guaranteed Nash equilibrium.
@@ -78,4 +89,4 @@ Due 3-way reviews are served from the background variation cache (see `docs/lear
 
 - **Play full hands** with a 3-way tree loaded deals all three hands without card overlaps. The hero is a random seat; both opponents play their dealt hands by the solver's average strategy, and the river card on turn trees avoids all six hole cards. Every hero decision is graded and saved to the hand history. At the end, live opponents' cards are shown, the pot goes to the best hand (split on ties), and stacks are updated.
 
-Not yet: 3-way flop trees (#52), unequal stacks (#51).
+Not yet: 3-way flop trees (#52).

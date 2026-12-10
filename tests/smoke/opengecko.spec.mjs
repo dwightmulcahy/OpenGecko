@@ -400,3 +400,15 @@ test('3-way full hands play to the end against two solver opponents', async ({ p
   await expect(page.locator('.hand-summary')).toContainText('Decisions');
   await expect(page.locator('svg text', { hasText: /wins|split/ }).first()).toBeVisible();
 });
+
+test('solver tab: a 3-way river with a short stack solves', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto('/#solver');
+  await page.getByRole('button', { name: '3 players' }).click();
+  await page.locator('.multiway label', { hasText: 'Example' }).locator('select').selectOption({ label: 'River · 3-way · short-stacked BB (12.5 bb behind)' });
+  await expect(page.getByLabel('Seat 2 stack')).toHaveValue('12.5');
+  await page.getByRole('button', { name: 'Solve 3-way' }).click();
+  await expect(page.locator('.multiway .solve-status')).toContainText('Done', { timeout: 90_000 });
+  await page.locator('.multiway .act', { hasText: 'Check' }).first().click();
+  await expect(page.locator('.multiway .act', { hasText: 'All-in 12.5' })).toBeVisible();
+});
