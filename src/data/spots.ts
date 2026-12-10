@@ -73,11 +73,27 @@ export interface MultiwayPreset {
   /** [bet, raise] per player. */
   sizes: [[string, string], [string, string], [string, string]];
   cap: number;
+  potType?: '3-bet pot';
 }
 
 export const MULTIWAY_PRESETS = (): MultiwayPreset[] => [
   {
     name: 'River · 3-way · BTN open, SB and BB call', board: 'Ks9d5c3h2s', pot: 7.5, stack: 97.5,
+    ranges: ['88-55,A5s-A3s,KTs,QTs,JTs,T9s,98s,87s', '99-66,A9s-A6s,K9s,Q9s,J9s,T8s,97s,76s', 'TT-77,AJs-ATs,KQs,KJs,QJs,AJo,KQo'],
+    positions: ['SB', 'BB', 'BTN'], sizes: [['50', '3x'], ['50', '3x'], ['50', '3x']], cap: 1,
+  },
+  {
+    name: 'River · 3-way · CO open, BTN and BB call', board: 'Jh8h4c2dTs', pot: 8, stack: 97.5,
+    ranges: ['77-44,A5s-A2s,K9s,Q9s,J9s,T9s,98s,87s,76s', 'AJs-ATs,KQs,KJs,QJs,JTs,TT-88,AJo,KQo', 'JJ-99,AQs-AJs,KQs,KJs,QJs,T9s,AQo'],
+    positions: ['BB', 'CO', 'BTN'], sizes: [['50', '3x'], ['50', '3x'], ['50', '3x']], cap: 1,
+  },
+  {
+    name: 'River · 3-way 3-bet pot · SB 3-bets, BB and BTN call', board: 'Qd7c4s9h2c', pot: 30, stack: 90,
+    ranges: ['AA-QQ,AKs,AKo,A5s,A4s', 'JJ-88,AQs-AJs,KQs,QJs,JTs', 'JJ-99,AQs,AJs,KQs,KJs,QJs,AQo'],
+    positions: ['SB', 'BB', 'BTN'], sizes: [['33', '3x'], ['33', '3x'], ['33', '3x']], cap: 1, potType: '3-bet pot',
+  },
+  {
+    name: 'River · 3-way · paired monotone board', board: 'Qh9h5h5c2d', pot: 7.5, stack: 97.5,
     ranges: ['88-55,A5s-A3s,KTs,QTs,JTs,T9s,98s,87s', '99-66,A9s-A6s,K9s,Q9s,J9s,T8s,97s,76s', 'TT-77,AJs-ATs,KQs,KJs,QJs,AJo,KQo'],
     positions: ['SB', 'BB', 'BTN'], sizes: [['50', '3x'], ['50', '3x'], ['50', '3x']], cap: 1,
   },

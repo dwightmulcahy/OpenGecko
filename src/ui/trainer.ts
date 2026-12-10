@@ -789,7 +789,7 @@ export function trainerView(): HTMLElement {
         solver: { engine: 'dcfr-3way', version: '1', configHash: configHash({ board: cfg.board, pot: cfg.startingPot }), exploitabilityPct: tw.expl },
       }));
       const grade = d?.legacyGrade ?? gradeOf(options[i].freq, Math.max(...options.map((o) => o.freq)), lossPct);
-      record({ t: Date.now(), mode: 'postflop', category: `3-way · River · ${seats[hero]} · ${facing ? 'facing a bet' : 'checked to / first in'}`, grade, evLoss: lossPct, street: 'River', position: seats[hero], potType: 'Single-raised pot' }, d?.grade === 'unscorable');
+      record({ t: Date.now(), mode: 'postflop', category: `3-way · River · ${seats[hero]} · ${facing ? 'facing a bet' : 'checked to / first in'}`, grade, evLoss: lossPct, street: 'River', position: seats[hero], potType: tw.preset.potType === '3-bet pot' ? '3-bet pot' : 'Single-raised pot' }, d?.grade === 'unscorable');
       const explain = (async () => {
         const lines: string[] = [];
         try {

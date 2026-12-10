@@ -317,7 +317,7 @@ test('3-way river drill shows both opponents and records a 3-way decision', asyn
   await page.goto('/');
   await page.getByRole('button', { name: 'Random', exact: true }).click();
   await page.getByLabel('Drill').selectOption('postflop');
-  await page.getByRole('button', { name: /3-way/ }).click();
+  await page.getByRole('button', { name: /BTN open, SB and BB call/ }).click();
   await expect(page.locator('.q-title').first()).toContainText('3-way', { timeout: 90_000 });
   await page.locator('.drill .act:enabled').first().click();
   await expect(page.locator('.q-result')).toContainText('3-way');
@@ -330,6 +330,8 @@ test('solver tab: 3 players solves a river and browses the strategy', async ({ p
   test.setTimeout(120_000);
   await page.goto('/#solver');
   await page.getByRole('button', { name: '3 players' }).click();
+  await page.locator('.multiway label', { hasText: 'Example' }).locator('select').selectOption({ label: 'River · 3-way 3-bet pot · SB 3-bets, BB and BTN call' });
+  await expect(page.locator('.multiway input[type=number]').first()).toHaveValue('30');
   await page.getByRole('button', { name: 'Solve 3-way' }).click();
   await expect(page.locator('.multiway .solve-status')).toContainText('Done', { timeout: 90_000 });
   await expect(page.locator('.multiway .to-act')).toContainText('to act');
