@@ -18,7 +18,9 @@ export type WorkerRequest =
 /** A node of a 3-way tree (issue #4): per-player arrays of length 3, `live` = bitmask of players still in. */
 export interface MultiNodeView {
   players: 3;
-  kind: 'action' | 'terminal';
+  kind: 'action' | 'terminal' | 'chance';
+  /** Chance nodes: river cards that can be dealt. */
+  cards: number[];
   player: number;
   actions: { kind: string; amount: number; label: string }[];
   board: number[];
@@ -122,10 +124,10 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
       case 'node': {
         if (multi) {
           const info = multi.nodeInfo(req.path);
-          const n = info.node as unknown as { player?: number; actions?: { kind: string; amount: number; label: string }[]; pot: number; invested: number[]; live: number };
+          const n = info.node as unknown as { player?: number; actions?: { kind: string; amount: number; label: string }[]; cards?: number[]; pot: number; invested: number[]; live: number };
           const view: MultiNodeView = {
-            players: 3, kind: multi.nodeKind(info.node), player: n.player ?? -1, actions: n.actions ? n.actions.map((a) => ({ ...a })) : [],
-            board: [...multi.cfg.board], pot: n.pot, invested: [...n.invested], live: n.live, hands: multi.hands.slice(), reach: info.reach, strategy: info.strategy,
+            players: 3, kind: multi.nodeKind(info.node), player: n.player ?? -1, actions: n.actions ? n.actions.map((a) => ({ ...a })) : [], cards: n.cards ? [...n.cards] : [],
+            board: info.board, pot: n.pot, invested: [...n.invested], live: n.live, hands: multi.hands.slice(), reach: info.reach, strategy: info.strategy,
           };
           post({ id: req.id, result: view });
           return;

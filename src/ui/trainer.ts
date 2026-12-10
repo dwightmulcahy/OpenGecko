@@ -284,7 +284,7 @@ export function trainerView(): HTMLElement {
       ...(session.solved || drill === 'postflop' || getLearningProfile().decisions.length >= 10
         ? postflopEntries(session.solved && session.config ? session.config.board.length : null, session.solved && session.config ? (session.config.icm ? 'tournament' : 'cash') : format === 'tournament' ? 'tournament' : 'cash') : []),
       // turn reviews can be served from the background cache even when no turn tree is loaded
-      ...((getLearningProfile().schedule ?? []).some((it) => it.familyKey.startsWith('postflop:turn:')) && !(session.solved && session.config && session.config.board.length <= 4)
+      ...((getLearningProfile().schedule ?? []).some((it) => it.familyKey.startsWith('postflop:turn:') && !isThreeWayFamily(it.familyKey)) && !(session.solved && session.config && session.config.board.length <= 4)
         ? postflopEntries(4).filter((e) => e.street === 'turn') : []),
       // 3-way river reviews too (issue #50)
       ...((getLearningProfile().schedule ?? []).some((it) => isThreeWayFamily(it.familyKey)) && !session.solved && !threeWay && !(drill === 'postflop' || getLearningProfile().decisions.length >= 10)
@@ -344,10 +344,10 @@ export function trainerView(): HTMLElement {
     if (p.entry.kind === 'pushfold') return nextPushFold();
     if (p.entry.kind === 'range' || p.entry.kind === 'frequency') return nextRangeDrill(p.entry);
     // a due turn review: served from the background cache once a variation is solved (never blocks)
+    if (p.targetFamily && isThreeWayFamily(p.targetFamily)) return serveCached3(p).then((ok) => (ok ? undefined : postflopFallback(p)));
     if (p.targetFamily?.startsWith('postflop:turn:')) {
       return serveCachedTurn(p).then((ok) => (ok ? undefined : postflopFallback(p)));
     }
-    if (p.targetFamily && isThreeWayFamily(p.targetFamily)) return serveCached3(p).then((ok) => (ok ? undefined : postflopFallback(p)));
     return postflopFallback(p);
   }
 
@@ -716,12 +716,12 @@ export function trainerView(): HTMLElement {
   async function loadMultiway(i: number) {
     const preset = MULTIWAY_PRESETS()[i];
     const cfg = multiwayConfig(preset);
-    clear(stage, h('div', { class: 'empty' }, h('h3', null, 'Solving the 3-way river…'), h('p', { class: 'muted solve-progress' }, 'Building tree')));
+    clear(stage, h('div', { class: 'empty' }, h('h3', null, `Solving the 3-way ${cfg.board.length === 4 ? 'turn' : 'river'}…`), h('p', { class: 'muted solve-progress' }, 'Building tree')));
     session.set(false, null, NaN, undefined, 'trainer3');
     session.setBusy(true);
     try {
       await solverClient.request({ type: 'build3', config: cfg, maxBytes: 1e9 });
-      const res = await solverClient.request<{ exploitabilityPct: number }>({ type: 'solve', maxIter: 200, targetPct: 0.3 }, (pr) => {
+      const res = await solverClient.request<{ exploitabilityPct: number }>({ type: 'solve', maxIter: 200, targetPct: preset.target ?? 0.3 }, (pr) => {
         const el = stage.querySelector('.solve-progress');
         if (el) el.textContent = `Iteration ${pr.iteration} · worst player's exploitability ${pr.exploitabilityPct.toFixed(2)}% of pot`;
       });
@@ -740,11 +740,19 @@ export function trainerView(): HTMLElement {
     clear(stage, h('p', { class: 'muted' }, 'Dealing…'));
     for (let tries = 0; tries < 40; tries++) {
       const path: number[] = [], line: string[] = [];
+      // turn trees: half the decisions come from the river
+      const wantRiver = tw.config.board.length === 5 || Math.random() < 0.5;
       let v: MultiNodeView | null = null;
       for (let step = 0; step < 20; step++) {
         v = await node3(path);
+        if (v.kind === 'chance') {
+          const c = v.cards[Math.floor(Math.random() * v.cards.length)];
+          line.push(`River ${cardToString(c)}`);
+          path.push(c);
+          continue;
+        }
         if (v.kind !== 'action') { v = null; break; }
-        if (Math.random() < 0.45) break;
+        if ((v.board.length === 5) === wantRiver && Math.random() < 0.45) break;
         const n = v.hands[v.player].length, freqs = v.actions.map((_, a) => { let t = 0; for (let h2 = 0; h2 < n; h2++) t += v!.reach[v!.player][h2] * v!.strategy![a * n + h2]; return t; });
         const a = weightedPick(freqs);
         if (a < 0) { v = null; break; }
@@ -785,18 +793,24 @@ export function trainerView(): HTMLElement {
     const n = v.hands[hero].length, k = v.hands[hero][hi], heroCards = comboCards(k);
     const evs = ctx.evs ?? await solverClient.request<Float32Array[]>({ type: 'actionEVs', path });
     const options: Option[] = v.actions.map((a, ai) => ({ label: a.label, kind: a.kind, color: actionColor(a.kind, ai, v.actions), freq: v.strategy![ai * n + hi], ev: evs[ai][hi] }));
-    const base = cfg.startingPot / 3, maxInv = Math.max(...v.invested.filter((_, q) => v.live & (1 << q)));
+    const st = v.board.length === 4 ? 'Turn' : 'River';
+    const liveInv = v.invested.filter((_, q) => v.live & (1 << q));
+    // this street's bets sit in front of the players; earlier streets are in the pot
+    const base = cfg.startingPot / 3, streetStart = Math.min(...liveInv), maxInv = Math.max(...liveInv);
     const facing = Math.max(0, maxInv - v.invested[hero]);
     const villains = [0, 1, 2].filter((q) => q !== hero && v.live & (1 << q));
     // table: both villains live with their bets, folded players greyed out
-    const lastBy = (seat: string) => [...line].reverse().find((l) => l.startsWith(seat + ' '))?.slice(seat.length + 1);
+    const riverAt = line.map((l) => l.startsWith('River ')).lastIndexOf(true), thisStreet = line.slice(riverAt + 1);
+    const lastBy = (seat: string) => [...thisStreet].reverse().find((l) => l.startsWith(seat + ' '))?.slice(seat.length + 1);
     const tseats: TableState['seats'] = {};
     for (const st of SEATS) tseats[st] = { status: 'folded', stack: 100 };
     [0, 1, 2].forEach((q) => {
       const live = !!(v.live & (1 << q));
-      tseats[seats[q]] = { status: q === hero ? 'hero' : live ? 'villain' : 'folded', stack: cfg.effectiveStack - (v.invested[q] - base), bet: live ? v.invested[q] - base || undefined : undefined, action: q === hero ? undefined : lastBy(seats[q]) };
+      const bet = Math.max(0, v.invested[q] - streetStart);
+      tseats[seats[q]] = { status: q === hero ? 'hero' : live ? 'villain' : 'folded', stack: cfg.effectiveStack - (v.invested[q] - base), bet: live ? bet || undefined : undefined, action: q === hero ? undefined : lastBy(seats[q]) };
     });
-    const table: TableState = { hero: seats[hero], seats: tseats, pot: cfg.startingPot, board: v.board, heroCards, toAct: seats[hero] };
+    const middle = v.pot - [0, 1, 2].reduce((t, q) => t + (v.live & (1 << q) ? Math.max(0, v.invested[q] - streetStart) : 0), 0);
+    const table: TableState = { hero: seats[hero], seats: tseats, pot: middle, board: v.board, heroCards, toAct: seats[hero] };
     const [hr, hc] = classOfCombo(k);
     const heroClass = className(hr, hc);
     const answer = (i: number) => {
@@ -804,7 +818,7 @@ export function trainerView(): HTMLElement {
       const maxEV = valid.length ? Math.max(...valid.map((o) => o.ev)) : NaN;
       const loss = Number.isFinite(maxEV) && Number.isFinite(options[i].ev) ? Math.max(0, maxEV - options[i].ev) : 0;
       const lossPct = (100 * loss) / v.pot;
-      const fam = [...postflopFamily('river', seats[hero], line, v.board), '3way'];
+      const fam = [...postflopFamily(st.toLowerCase(), seats[hero], line, v.board), '3way'];
       const d = capture(() => ({
         kind: 'postflop', sessionId, mode: trainingMode(), selection: selection(), ...variationFields(), key: `3w:${cardsToString(cfg.board)}:${path.join('.')}:${hero}:${k}`, family: fam,
         actions: actionsOf(options), chosen: i, normPot: v.pot,
@@ -814,7 +828,7 @@ export function trainerView(): HTMLElement {
         solver: { engine: 'dcfr-3way', version: '1', configHash: configHash({ board: cfg.board, pot: cfg.startingPot }), exploitabilityPct: ctx.expl },
       }));
       const grade = d?.legacyGrade ?? gradeOf(options[i].freq, Math.max(...options.map((o) => o.freq)), lossPct);
-      record({ t: Date.now(), mode: 'postflop', category: `3-way · River · ${seats[hero]} · ${facing ? 'facing a bet' : 'checked to / first in'}`, grade, evLoss: lossPct, street: 'River', position: seats[hero], potType: ctx.potType === '3-bet pot' ? '3-bet pot' : 'Single-raised pot' }, d?.grade === 'unscorable');
+      record({ t: Date.now(), mode: 'postflop', category: `3-way · ${st} · ${seats[hero]} · ${facing ? 'facing a bet' : 'checked to / first in'}`, grade, evLoss: lossPct, street: st, position: seats[hero], potType: ctx.potType === '3-bet pot' ? '3-bet pot' : 'Single-raised pot' }, d?.grade === 'unscorable');
       const explain = (async () => {
         const lines: string[] = [];
         try {
@@ -828,10 +842,10 @@ export function trainerView(): HTMLElement {
         lines.push(`3-way: the solver plays ${best.label} ${pct(best.freq, 0)} of the time with this hand.`);
         return lines;
       })();
-      showResult({ grade, label: d?.grade ? GRADE_LABEL[d.grade] : undefined, decisionId: d?.id, options, chosen: i, review: false, explain, street: 'River', position: seats[hero],
+      showResult({ grade, label: d?.grade ? GRADE_LABEL[d.grade] : undefined, decisionId: d?.id, options, chosen: i, review: false, explain, street: st, position: seats[hero],
         note: `EV loss: ${fmt(loss, 2)} bb (${fmt(lossPct, 2)}% of pot) · 3-way`, next: { label: 'Next hand', run: next } });
     };
-    renderQuestion(`River · 3-way · you are ${seats[hero]} · pot ${fmt(v.pot, 2)} bb`, line.length ? line.join(' → ') : 'Start of the river.', table, options, answer, false, undefined, [], null);
+    renderQuestion(`${st} · 3-way · you are ${seats[hero]} · pot ${fmt(v.pot, 2)} bb`, line.length ? line.join(' → ') : `Start of the ${st.toLowerCase()}.`, table, options, answer, false, undefined, [], null);
   }
   const popcount3 = (m: number) => (m & 1) + ((m >> 1) & 1) + ((m >> 2) & 1);
 

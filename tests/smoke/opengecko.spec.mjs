@@ -253,8 +253,9 @@ test('turn reviews are solved in the background and served from the cache', asyn
   await expect(page.locator('.verdict')).toBeVisible();
   await expect.poll(() => page.evaluate(() => new Promise((res) => {
     const r = indexedDB.open('opengecko-variations');
-    r.onsuccess = () => { try { const t = r.result.transaction('meta', 'readonly').objectStore('meta').getAll(); t.onsuccess = () => res(t.result.some((x) => x.familyKey === 'postflop:turn:BB:start:K-r')); } catch { res(false); } };
-    r.onerror = () => res(false);
+    r.onupgradeneeded = () => r.transaction.abort(); // don't create the DB before the app does
+    r.onsuccess = () => { try { const t = r.result.transaction('meta', 'readonly').objectStore('meta').getAll(); t.onsuccess = () => { res(t.result.some((x) => x.familyKey === 'postflop:turn:BB:start:K-r')); r.result.close(); }; } catch { r.result.close(); res(false); } };
+    r.onerror = (e) => { e.preventDefault(); res(false); };
   })), { timeout: 120_000, intervals: [2000] }).toBe(true);
   await page.getByLabel('Drill').selectOption('any');
   await page.getByRole('button', { name: 'Review mistakes', exact: true }).click();
@@ -344,7 +345,7 @@ test('3-way river drill shows both opponents and records a 3-way decision', asyn
   await page.goto('/');
   await page.getByRole('button', { name: 'Random', exact: true }).click();
   await page.getByLabel('Drill').selectOption('postflop');
-  await page.getByRole('button', { name: /BTN open, SB and BB call/ }).click();
+  await page.getByRole('button', { name: /River · 3-way · BTN open, SB and BB call/ }).click();
   await expect(page.locator('.q-title').first()).toContainText('3-way', { timeout: 90_000 });
   await page.locator('.drill .act:enabled').first().click();
   await expect(page.locator('.q-result')).toContainText('3-way');
@@ -364,4 +365,18 @@ test('solver tab: 3 players solves a river and browses the strategy', async ({ p
   await expect(page.locator('.multiway .to-act')).toContainText('to act');
   await page.locator('.multiway .act').first().click();
   await expect(page.locator('.multiway .crumb')).toHaveCount(2);
+});
+
+test('solver tab: a 3-way turn solves and deals a river card', async ({ page }) => {
+  test.setTimeout(150_000);
+  await page.goto('/#solver');
+  await page.getByRole('button', { name: '3 players' }).click();
+  await page.locator('.multiway label', { hasText: 'Example' }).locator('select').selectOption({ label: 'Turn · 3-way · BTN open, SB and BB call' });
+  await page.locator('.multiway label', { hasText: 'Target exploitability' }).locator('input').fill('2');
+  await page.getByRole('button', { name: 'Solve 3-way' }).click();
+  await expect(page.locator('.multiway .solve-status')).toContainText('Done', { timeout: 120_000 });
+  for (let i = 0; i < 3; i++) await page.locator('.multiway .act', { hasText: 'Check' }).first().click();
+  await expect(page.locator('.multiway .to-act')).toContainText('Deal the river');
+  await page.locator('.multiway .card-picker button:enabled').first().click();
+  await expect(page.locator('.multiway .board .card')).toHaveCount(5);
 });

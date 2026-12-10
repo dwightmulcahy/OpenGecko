@@ -85,7 +85,7 @@ describe('3-way river solver', () => {
   });
 
   it('rejects bad input and reports a memory estimate', () => {
-    expect(() => new MultiwaySolver(cfg('Ks9d5c3h', 'AA', 'QQ', 'JJ'))).toThrow(/river/);
+    expect(() => new MultiwaySolver(cfg('Ks9d5c', 'AA', 'QQ', 'JJ'))).toThrow(/turn and river/);
     expect(() => new MultiwaySolver(cfg('Ks9d5c3h2s', 'AA', 'AA', 'AA'))).toThrow(/compatible/);
     expect(() => new MultiwaySolver(cfg('Ks9d5c3h2s', 'KsKh', 'QQ', 'JJ'))).toThrow(/empty/);
     expect(new MultiwaySolver(cfg('Ks9d5c3h2s', 'AA', 'QQ', 'JJ')).memoryEstimate()).toBeGreaterThan(0);
@@ -137,4 +137,51 @@ describe('3-way showdown sweep (issue #52)', () => {
     expect(want).toBe(0);
     expect(s.triples).toBe(n);
   });
+});
+
+describe('3-way turn (issue #52)', () => {
+  type T = { t: number; cards?: number[]; children?: T[]; player?: number; actions?: { label: string }[]; card?: number };
+  const turn = () => new MultiwaySolver(cfg('Ks9d5c3h', 'AK,KQs,99,A5s,QJs', 'KQ,KJs,A9s,T9s,JTs', 'AK,AQs,T9s,J9s,98s'));
+  it('deals the river after the turn closes: one subtree per unseen card', () => {
+    const s = turn(), root = s.root as T;
+    const ccc = root.children![0].children![0].children![0];
+    expect(ccc.t).toBe(2); // chance
+    expect(ccc.cards).toHaveLength(48);
+    expect(ccc.children![0].player).toBe(0);
+    expect(s.boardAt(ccc.cards![0])).toHaveLength(5);
+    // a fold to one player ends the hand on the turn
+    const betFoldFold = root.children![1].children![0].children![0];
+    expect(betFoldFold.t).toBe(1);
+  });
+  it('check-down values match enumeration over triples and river cards', () => {
+    // no bets: every hand checks to showdown, so root values are pure equity × pot − investment
+    const board = 'Ks9d5c3h', r = ['AK,KQs,99,A5s', 'KQ,KJs,A9s,T9s', 'AK,AQs,T9s,J9s'];
+    const s = new MultiwaySolver(cfg(board, r[0], r[1], r[2], { sizes: [sz(''), sz(''), sz('')] }));
+    const b = parseCards(board), H = s.hands, want = [0, 0, 0];
+    let total = 0;
+    for (const a of H[0]) for (const c of H[1]) for (const d of H[2]) {
+      const cs = [COMBO_C1[a], COMBO_C2[a], COMBO_C1[c], COMBO_C2[c], COMBO_C1[d], COMBO_C2[d]];
+      if (new Set(cs).size !== 6) continue;
+      for (let rc = 0; rc < 52; rc++) {
+        if (b.includes(rc) || cs.includes(rc)) continue;
+        const st = [a, c, d].map((k) => evaluate([COMBO_C1[k], COMBO_C2[k], ...b, rc])), best = Math.max(...st), win = st.filter((x) => x === best).length;
+        total++;
+        for (let q = 0; q < 3; q++) want[q] += (st[q] === best ? 30 / win : 0) - 10;
+      }
+    }
+    s.step();
+    const got = s.rootValues();
+    for (let q = 0; q < 3; q++) expect(got[q]).toBeCloseTo(want[q] / total, 3);
+  });
+  it('conserves chips and converges for every player', () => {
+    const s = new MultiwaySolver(cfg('Ks9d5c3h', 'AK,99,A5s', 'KQ,A9s,T9s', 'AK,AQs,98s'));
+    s.solve(30, 0);
+    const rv = s.rootValues();
+    expect(Math.abs(rv[0] + rv[1] + rv[2])).toBeLessThan(1e-3);
+    const ex = s.exploitability();
+    for (const e of ex) expect(e).toBeLessThan(0.03 * 30);
+    // EVs are finite for hands in range at the root, and normalized like chips per hand
+    const evs = s.actionEVs([]);
+    expect(evs[0].some((x) => Number.isFinite(x))).toBe(true);
+  }, 60_000);
 });

@@ -66,19 +66,20 @@ export interface TurnJob { familyKey: string; texture: string }
  */
 export function planTurnJobs(items: { familyKey: string; due: boolean }[], cachedFamilies: Set<string>, inFlight: Set<string>, max = 3): TurnJob[] {
   const seen = new Set<string>();
-  return items.filter((it) => it.familyKey.startsWith('postflop:turn:')).sort((a, b) => Number(b.due) - Number(a.due))
+  return items.filter((it) => it.familyKey.startsWith('postflop:turn:') && !isThreeWayFamily(it.familyKey)).sort((a, b) => Number(b.due) - Number(a.due))
     .filter((it) => !cachedFamilies.has(it.familyKey) && !inFlight.has(it.familyKey) && !seen.has(it.familyKey) && seen.add(it.familyKey))
     .slice(0, max).map((it) => ({ familyKey: it.familyKey, texture: it.familyKey.split(':').pop()! }));
 }
 
 /** Is this a 3-way river family (postflop:river:<seat>:<line>:<texture>:3way)? */
-export const isThreeWayFamily = (f: string) => f.startsWith('postflop:river:') && f.endsWith(':3way');
+export const isThreeWayFamily = (f: string) => f.startsWith('postflop:') && f.endsWith(':3way');
 
 export interface River3Job { familyKey: string; texture: string; seat: string }
 /** Background work for 3-way river reviews (issue #50): same rules as turn jobs. */
 export function planRiver3Jobs(items: { familyKey: string; due: boolean }[], cachedFamilies: Set<string>, inFlight: Set<string>, max = 3): River3Job[] {
   const seen = new Set<string>();
-  return items.filter((it) => isThreeWayFamily(it.familyKey)).sort((a, b) => Number(b.due) - Number(a.due))
+  // river only: 3-way turn trees take tens of seconds, too heavy for idle-time solving
+  return items.filter((it) => isThreeWayFamily(it.familyKey) && it.familyKey.startsWith('postflop:river:')).sort((a, b) => Number(b.due) - Number(a.due))
     .filter((it) => !cachedFamilies.has(it.familyKey) && !inFlight.has(it.familyKey) && !seen.has(it.familyKey) && seen.add(it.familyKey))
     .slice(0, max).map((it) => { const f = it.familyKey.split(':'); return { familyKey: it.familyKey, texture: f[4], seat: f[2] }; });
 }
