@@ -17,6 +17,16 @@ describe('icm', () => {
     expect(eq[2]).toBeCloseTo(0.2886, 3);
     expect(eq.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 9);
   });
+  it('matches published ICM calculator examples to 0.1%', () => {
+    // 1. VIP-Grinders, "Independent Chip Model": 500/300/200 chips, $50/$30/$20 → $38.39 / $32.75 / $28.86
+    const a = icm([500, 300, 200], [50, 30, 20]);
+    [38.39, 32.75, 28.86].forEach((x, i) => expect(Math.abs(a[i] - x) / x).toBeLessThan(0.001));
+    // 2. Same source, after Alice busts Carol: 700/300/0 → $44.00 / $36.00 / $20.00
+    expect(icm([700, 300, 0], [50, 30, 20])).toEqual([44, 36, 20]);
+    // 3. PokerNews "ICM" glossary: 6,000/2,000/1,200/800 chips, $500/$300/$200 → $404.74 / $263.39 / $194.29 / $137.58
+    const c = icm([6000, 2000, 1200, 800], [500, 300, 200]);
+    [404.74, 263.39, 194.29, 137.58].forEach((x, i) => expect(Math.abs(c[i] - x) / x).toBeLessThan(0.001));
+  });
   it('gives busted players the lowest place and equal stacks equal shares', () => {
     expect(icm([10, 0, 10], [0.5, 0.3, 0.2])).toEqual([0.4, 0.2, 0.4]);
     const e = icm([7, 7, 7], [0.5, 0.3, 0.2]);

@@ -287,3 +287,27 @@ test('compare with others: export, import and per-bucket deltas, all offline', a
   await expect(panel.locator('table.cmp').last().locator('tr')).not.toHaveCount(1);
   expect(requests).toEqual([]); // nothing left the browser
 });
+
+test('tournament postflop: an ICM river drill grades on prize equity', async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Random', exact: true }).click();
+  await page.getByLabel('Drill').selectOption('postflop');
+  await page.getByRole('button', { name: /final-table bubble/ }).click();
+  await expect(page.locator('.q-title').first()).toContainText('ICM', { timeout: 60_000 });
+  await expect(page.locator('.q-scenario, .drill').first()).toContainText('payouts 40/27/19/14');
+  await page.locator('.drill .act:enabled').first().click();
+  await expect(page.locator('.q-result')).toContainText('$EV loss');
+  const d = await page.evaluate(() => JSON.parse(localStorage.getItem('opengecko.learning.v1')).decisions.at(-1));
+  expect(d.spot.format).toBe('tournament');
+});
+
+test('solver tab: tournament (ICM) context solves and reports $EV', async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.goto('/#solver');
+  await page.locator('label', { hasText: 'Example' }).locator('select').selectOption({ label: 'River · final-table bubble · BTN vs BB, ICM' });
+  await expect(page.getByLabel('Payouts')).toHaveValue('40,27,19,14');
+  await page.getByRole('button', { name: 'Solve', exact: true }).click();
+  await expect(page.locator('.solve-status')).toContainText('Done', { timeout: 60_000 });
+  await expect(page.locator('.pstat').first()).toContainText('$EV Δ');
+});
