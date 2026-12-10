@@ -658,7 +658,7 @@ export function trainerView(): HTMLElement {
         h('div', { class: 'row center' },
           h('button', { class: 'primary', onclick: () => loadSpot('river') }, 'Random river · BTN vs BB'),
           ...SPOT_PRESETS().slice(1).map((p, i) => h('button', { class: 'ghost', onclick: () => loadSpot(i + 1) }, p.name)),
-          ...MULTIWAY_PRESETS().map((p, i) => h('button', { class: 'ghost', onclick: () => loadMultiway(i) }, `${p.name} (~15 s)`))),
+          ...MULTIWAY_PRESETS().map((p, i) => h('button', { class: 'ghost', onclick: () => loadMultiway(i) }, p.name))),
         h('p', { class: 'note' }, 'Or set up any spot in the Solver tab; the trainer uses whatever is loaded there.')));
       return;
     }

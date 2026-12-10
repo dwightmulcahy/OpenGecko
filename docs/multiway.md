@@ -15,9 +15,14 @@
 
 ## Values with card removal
 
-At construction, the solver lists every card-compatible **triple** of hands on the board. It precomputes each triple's winners for every set of live players.
+The solver never lists hand triples (issue #52). For player p's hand h at a terminal it needs the opponents' joint reach over **card-disjoint pairs** (j, k) that don't touch h, split by how j and k compare with h:
 
-A terminal's value for player p's hand is the sum, over triples containing it, of the two opponents' reach × p's net chips (share of the pot if p wins − p's investment). This is exact across all three hands. Cost is O(compatible triples) per terminal, about 126k triples for three ranges of 50–60 combos.
+- Each player's hands are sorted by strength once. At a showdown, hero hands are swept in strength order while four running sets grow: each opponent's hands that are strictly weaker (A) and weaker or equal (L). A folded opponent contributes all its hands (F).
+- Each set keeps its total reach S, reach per card P[c] and reach per combo d[k]. For a pair of sets X, Y, Q = Σ_c P_X[c]·P_Y[c] and D = Σ_k d_X[k]·d_Y[k] are updated as hands are added, so the reach over card-disjoint pairs is S_X·S_Y − Q + D.
+- Hands touching the hero's two cards (a handful per hero hand) are removed by inclusion–exclusion.
+- Pot shares follow from the four combinations: both weaker (whole pot), one tie (half), both tie (a third). Folds and folded heroes use the total compatible reach.
+
+This is exact (tested against triple enumeration for every live set, with ties and shared cards) and costs about O(n) per hero hand group instead of O(n³). On the river presets it is about 16× faster than the triple version.
 
 ## What "solved" means
 
@@ -32,11 +37,10 @@ Three-player poker isn't a two-player zero-sum game, so CFR converges to an appr
 
 | Measure | Result |
 |---|---|
-| Size | 33 decision nodes, about 126k triples |
-| 50 iterations | 0.55% of the pot in about 5.5 s |
-| 100 iterations | 0.18% in about 11 s |
+| Size | 33 decision nodes, 126,389 compatible triples (not stored) |
+| 100 iterations | 0.28% of the pot in about 0.7 s (the triple version took about 11 s) |
 
-Measured with Node on one core. Turn and flop 3-way solves aren't supported. The triple tables grow with every runout, so a turn spot would need one table per river card.
+All four presets solve 100 iterations in 0.45–0.75 s (Node, one core). Turn and flop 3-way solves aren't supported yet (#52); without triple tables, the remaining cost of a turn tree is the tree itself, times the river cards.
 
 ## Worker API
 
@@ -56,7 +60,7 @@ Measured with Node on one core. Turn and flop 3-way solves aren't supported. The
 ## In the app
 
 - **Solver tab → 3 players.** River only: a 5-card board, three seats and ranges in action order (first to act, second, last), one bet/raise size set shared by all players. The browser walks the tree, shows each player's investment or fold, and paints the acting player's strategy (or any player's range) on the grid.
-- **Trainer → Postflop → 3-way presets** (`MULTIWAY_PRESETS`): BTN open with SB and BB calls; CO open with BTN and BB calls; a 3-bet pot (SB 3-bets, BB and BTN call, SPR 3); the first spot on a paired monotone board. Each solves in 3–12 s on the bench (`npm run bench` runs all of them) (200 iterations or 0.3% of pot for the worst player). Decisions are dealt by walking the average strategy and stopping at a random node; the hero is whoever acts there. Grading uses `actionEVs` (EV loss as % of pot); decisions are captured with `spot.players`, `spotGroup: '3-way'` and the family tag `3way`. The table shows both opponents, their bets and folds.
+- **Trainer → Postflop → 3-way presets** (`MULTIWAY_PRESETS`): BTN open with SB and BB calls; CO open with BTN and BB calls; a 3-bet pot (SB 3-bets, BB and BTN call, SPR 3); the first spot on a paired monotone board. Each solves in under a second on the bench (`npm run bench` runs all of them) (200 iterations or 0.3% of pot for the worst player). Decisions are dealt by walking the average strategy and stopping at a random node; the hero is whoever acts there. Grading uses `actionEVs` (EV loss as % of pot); decisions are captured with `spot.players`, `spotGroup: '3-way'` and the family tag `3way`. The table shows both opponents, their bets and folds.
 - Loading any heads-up tree (Solver or Trainer) replaces the 3-way tree in the worker; the trainer then falls back to the heads-up spot picker.
 
 Due 3-way reviews are served from the background variation cache (see `docs/learning/variations.md`).

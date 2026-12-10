@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { parseCards } from '../../src/engine/cards';
+import { COMBO_C1, COMBO_C2, parseCards } from '../../src/engine/cards';
+import { evaluate } from '../../src/engine/evaluator';
 import { parseRange } from '../../src/engine/range';
 import { MultiwaySolver, type MultiwayConfig } from '../../src/engine/multiway';
 import { parseSizes } from '../../src/engine/solver';
@@ -88,5 +89,52 @@ describe('3-way river solver', () => {
     expect(() => new MultiwaySolver(cfg('Ks9d5c3h2s', 'AA', 'AA', 'AA'))).toThrow(/compatible/);
     expect(() => new MultiwaySolver(cfg('Ks9d5c3h2s', 'KsKh', 'QQ', 'JJ'))).toThrow(/empty/);
     expect(new MultiwaySolver(cfg('Ks9d5c3h2s', 'AA', 'QQ', 'JJ')).memoryEstimate()).toBeGreaterThan(0);
+  });
+});
+
+describe('3-way showdown sweep (issue #52)', () => {
+  // brute force: enumerate card-disjoint triples
+  function brute(s: MultiwaySolver, live: number, inv: [number, number, number], p: number, reach: Float32Array[]) {
+    const H = s.hands, pot = inv[0] + inv[1] + inv[2], out = new Float64Array(H[p].length);
+    const o1 = (p + 1) % 3, o2 = (p + 2) % 3;
+    const cards = (k: number) => [COMBO_C1[k], COMBO_C2[k]];
+    const st = (q: number, i: number) => evaluate([...cards(H[q][i]), ...s.cfg.board]);
+    for (let h = 0; h < H[p].length; h++) for (let j = 0; j < H[o1].length; j++) for (let k = 0; k < H[o2].length; k++) {
+      const cs = [...cards(H[p][h]), ...cards(H[o1][j]), ...cards(H[o2][k])];
+      if (new Set(cs).size !== 6) continue;
+      const w = reach[o1][j] * reach[o2][k];
+      const str: Record<number, number> = { [p]: st(p, h), [o1]: st(o1, j), [o2]: st(o2, k) };
+      const lv = [0, 1, 2].filter((q) => live & (1 << q));
+      let u = -inv[p];
+      if (live & (1 << p)) {
+        const best = Math.max(...lv.map((q) => str[q])), win = lv.filter((q) => str[q] === best);
+        if (lv.length === 1 || win.includes(p)) u += pot / (lv.length === 1 ? 1 : win.length);
+      }
+      out[h] += w * u;
+    }
+    return out;
+  }
+  it('matches triple enumeration for every live set and player, with random reach', () => {
+    // overlapping ranges with shared cards and ties (paired board, same hands in several ranges)
+    const s = new MultiwaySolver(cfg('Kd9d5c5h2s', 'AK,KQs,99,55,A5s,QJs,T9s', 'KQ,KJs,99,A9s,T9s,JTs,QJs,76s', 'AK,KQs,AQs,T9s,J9s,98s,55'));
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    for (let trial = 0; trial < 3; trial++) {
+      const reach = s.hands.map((hs) => Float32Array.from(hs, () => (rnd() < 0.15 ? 0 : rnd())));
+      for (const live of [0b111, 0b011, 0b101, 0b110, 0b001, 0b010, 0b100]) for (let p = 0; p < 3; p++) {
+        const inv: [number, number, number] = [10 + 5 * trial, 25, 40];
+        const got = s.showdownValues(live, inv, p, reach), want = brute(s, live, inv, p, reach);
+        for (let h = 0; h < got.length; h++) expect(got[h]).toBeCloseTo(want[h], 2);
+      }
+    }
+  });
+  it('counts compatible triples exactly', () => {
+    const s = new MultiwaySolver(cfg('Ks9d5c3h2s', 'AK,QQ', 'AQ,KQ', 'AJ,QJ'));
+    const ones = s.hands.map((hs) => new Float32Array(hs.length).fill(1));
+    const want = brute(s, 0b001, [0, 0, 0], 0, ones).reduce((a, b) => a + b, 0); // pot 0: each triple counts 0, so count separately
+    let n = 0;
+    for (const a of s.hands[0]) for (const b of s.hands[1]) for (const c of s.hands[2]) if (new Set([COMBO_C1[a], COMBO_C2[a], COMBO_C1[b], COMBO_C2[b], COMBO_C1[c], COMBO_C2[c]]).size === 6) n++;
+    expect(want).toBe(0);
+    expect(s.triples).toBe(n);
   });
 });
