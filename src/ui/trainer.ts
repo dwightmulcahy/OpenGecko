@@ -36,7 +36,7 @@ import { openSettings } from './settings';
 import { startBackgroundSolver } from './bgSolver';
 import type { SolverConfig } from '../engine/solver';
 import { variationStore } from './varStore';
-import { chooseCached, type CachedDecision } from '../learning/varcache';
+import { chooseCached, isThreeWayFamily, type CachedDecision } from '../learning/varcache';
 import { postflopEntries, preflopEntries, pushfoldEntries, rangeDrillEntries } from './catalog';
 import { classTruth, frequencyTruth, gradeFrequency, groupBreakdown, scorePaint } from '../learning/rangedrills';
 import { progressView } from './progress';
@@ -286,6 +286,9 @@ export function trainerView(): HTMLElement {
       // turn reviews can be served from the background cache even when no turn tree is loaded
       ...((getLearningProfile().schedule ?? []).some((it) => it.familyKey.startsWith('postflop:turn:')) && !(session.solved && session.config && session.config.board.length <= 4)
         ? postflopEntries(4).filter((e) => e.street === 'turn') : []),
+      // 3-way river reviews too (issue #50)
+      ...((getLearningProfile().schedule ?? []).some((it) => isThreeWayFamily(it.familyKey)) && !session.solved && !threeWay && !(drill === 'postflop' || getLearningProfile().decisions.length >= 10)
+        ? postflopEntries(5) : []),
       ...pushfoldEntries(drill === 'pushfold' ? pfPresetSel.value : ''),
       ...rangeDrillEntries(spot ? [spot] : charts, session.solved && session.config ? { street: streetOf(session.config.board)!.toLowerCase() as Street } : null),
     ];
@@ -344,6 +347,7 @@ export function trainerView(): HTMLElement {
     if (p.targetFamily?.startsWith('postflop:turn:')) {
       return serveCachedTurn(p).then((ok) => (ok ? undefined : postflopFallback(p)));
     }
+    if (p.targetFamily && isThreeWayFamily(p.targetFamily)) return serveCached3(p).then((ok) => (ok ? undefined : postflopFallback(p)));
     return postflopFallback(p);
   }
 
@@ -755,10 +759,31 @@ export function trainerView(): HTMLElement {
     clear(stage, h('p', { class: 'err' }, 'Could not deal a 3-way decision.'));
   }
 
-  async function presentMultiway(v: MultiNodeView, path: number[], line: string[], hero: number, hi: number) {
-    const tw = threeWay!, seats = tw.preset.positions, cfg = tw.config;
+  /** Where a 3-way decision comes from: the tree loaded in the worker, or a cached snapshot (EVs included). */
+  interface ThreeCtx { seats: readonly string[]; config: MultiwayConfig; expl: number; potType?: string; evs?: Float32Array[] }
+  const liveThreeCtx = (): ThreeCtx => ({ seats: threeWay!.preset.positions, config: threeWay!.config, expl: threeWay!.expl, potType: threeWay!.preset.potType });
+
+  /** A due 3-way review served from the background cache (issue #50): no solve, a new board of the same texture. */
+  async function serveCached3(pk: Pick): Promise<boolean> {
+    if (!pk.targetFamily) return false;
+    let entries: CachedDecision[] = [];
+    try { entries = (await variationStore().byFamily(pk.targetFamily)).filter((e) => e.players === 3); } catch { return false; }
+    const e = chooseCached(entries, new Set(pk.avoidKeys));
+    if (!e) return false;
+    const v = e.view as MultiNodeView, hero = v.player, hi = weightedPick(v.reach[hero]);
+    if (hi < 0) return false;
+    const item = getLearningProfile().schedule?.find((it) => it.familyKey === pk.targetFamily && it.concept === pk.concept);
+    noteVariation(item, 'near', `cached 3-way river on ${cardsToString(e.board)}`);
+    void variationStore().touch(e.key, Date.now());
+    const preset = e.preset !== undefined ? MULTIWAY_PRESETS()[e.preset] : undefined;
+    await presentMultiway(v, e.path, e.line, hero, hi, { seats: e.positions, config: e.config as MultiwayConfig, expl: e.exploitabilityPct, potType: preset?.potType, evs: e.evs });
+    return true;
+  }
+
+  async function presentMultiway(v: MultiNodeView, path: number[], line: string[], hero: number, hi: number, ctx: ThreeCtx = liveThreeCtx()) {
+    const seats = ctx.seats as Seat[], cfg = ctx.config;
     const n = v.hands[hero].length, k = v.hands[hero][hi], heroCards = comboCards(k);
-    const evs = await solverClient.request<Float32Array[]>({ type: 'actionEVs', path });
+    const evs = ctx.evs ?? await solverClient.request<Float32Array[]>({ type: 'actionEVs', path });
     const options: Option[] = v.actions.map((a, ai) => ({ label: a.label, kind: a.kind, color: actionColor(a.kind, ai, v.actions), freq: v.strategy![ai * n + hi], ev: evs[ai][hi] }));
     const base = cfg.startingPot / 3, maxInv = Math.max(...v.invested.filter((_, q) => v.live & (1 << q)));
     const facing = Math.max(0, maxInv - v.invested[hero]);
@@ -781,15 +806,15 @@ export function trainerView(): HTMLElement {
       const lossPct = (100 * loss) / v.pot;
       const fam = [...postflopFamily('river', seats[hero], line, v.board), '3way'];
       const d = capture(() => ({
-        kind: 'postflop', sessionId, mode: trainingMode(), selection: selection(), key: `3w:${cardsToString(cfg.board)}:${path.join('.')}:${hero}:${k}`, family: fam,
+        kind: 'postflop', sessionId, mode: trainingMode(), selection: selection(), ...variationFields(), key: `3w:${cardsToString(cfg.board)}:${path.join('.')}:${hero}:${k}`, family: fam,
         actions: actionsOf(options), chosen: i, normPot: v.pot,
         spot: { heroPos: seats[hero], villainPos: villains.map((q) => seats[q]).join('+'), players: popcount3(v.live), effStackBb: cfg.effectiveStack, potBb: v.pot, board: [...v.board], line: [...line],
           facingBb: facing, heroCards, handClass: heroClass, spotGroup: '3-way' },
         decisionMs: decisionMs(), priorEncounters: encountersOf(`postflop:${fam.join(':')}`),
-        solver: { engine: 'dcfr-3way', version: '1', configHash: configHash({ board: cfg.board, pot: cfg.startingPot }), exploitabilityPct: tw.expl },
+        solver: { engine: 'dcfr-3way', version: '1', configHash: configHash({ board: cfg.board, pot: cfg.startingPot }), exploitabilityPct: ctx.expl },
       }));
       const grade = d?.legacyGrade ?? gradeOf(options[i].freq, Math.max(...options.map((o) => o.freq)), lossPct);
-      record({ t: Date.now(), mode: 'postflop', category: `3-way · River · ${seats[hero]} · ${facing ? 'facing a bet' : 'checked to / first in'}`, grade, evLoss: lossPct, street: 'River', position: seats[hero], potType: tw.preset.potType === '3-bet pot' ? '3-bet pot' : 'Single-raised pot' }, d?.grade === 'unscorable');
+      record({ t: Date.now(), mode: 'postflop', category: `3-way · River · ${seats[hero]} · ${facing ? 'facing a bet' : 'checked to / first in'}`, grade, evLoss: lossPct, street: 'River', position: seats[hero], potType: ctx.potType === '3-bet pot' ? '3-bet pot' : 'Single-raised pot' }, d?.grade === 'unscorable');
       const explain = (async () => {
         const lines: string[] = [];
         try {

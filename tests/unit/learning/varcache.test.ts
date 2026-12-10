@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MemoryStore, addWithCap, chooseCached, evictionPlan, planTurnJobs, sizeOf, type CachedDecision } from '../../../src/learning/varcache';
+import { MemoryStore, addWithCap, chooseCached, evictionPlan, isThreeWayFamily, planRiver3Jobs, planTurnJobs, sizeOf, type CachedDecision } from '../../../src/learning/varcache';
 
 let n = 0;
 const entry = (familyKey: string, bytes: number, lastUsed: number, extra: Partial<CachedDecision> = {}): CachedDecision => ({
@@ -36,6 +36,21 @@ describe('variation cache', () => {
     ]);
     expect(planTurnJobs(items, new Set(['postflop:turn:BTN:start:9-mc']), new Set(['postflop:turn:BB:Check:A-r']), 3)).toEqual([{ familyKey: 'postflop:turn:BB:Bet:K-2', texture: 'K-2' }]);
     expect(planTurnJobs(items, new Set(), new Set(), 1)).toHaveLength(1);
+  });
+  it('plans 3-way river jobs: due first, uncached, with seat and texture', () => {
+    const items = [
+      { familyKey: 'postflop:river:SB:start:K-2c:3way', due: false },
+      { familyKey: 'postflop:river:BB:start:K-r', due: true }, // heads-up river: not a 3-way job
+      { familyKey: 'postflop:turn:BB:start:K-r', due: true },
+      { familyKey: 'postflop:river:BTN:Check-Bet:Q-2:3way', due: true },
+    ];
+    expect(isThreeWayFamily(items[0].familyKey)).toBe(true);
+    expect(isThreeWayFamily(items[1].familyKey)).toBe(false);
+    expect(planRiver3Jobs(items, new Set(), new Set())).toEqual([
+      { familyKey: 'postflop:river:BTN:Check-Bet:Q-2:3way', texture: 'Q-2', seat: 'BTN' },
+      { familyKey: 'postflop:river:SB:start:K-2c:3way', texture: 'K-2c', seat: 'SB' },
+    ]);
+    expect(planRiver3Jobs(items, new Set(['postflop:river:SB:start:K-2c:3way']), new Set(['postflop:river:BTN:Check-Bet:Q-2:3way']))).toEqual([]);
   });
   it('serves only cached decisions, least used first, never an excluded key', () => {
     const a = entry('f', 1, 5, { uses: 2 }), b = entry('f', 1, 9, { uses: 0 }), c = entry('f', 1, 1, { uses: 0 });

@@ -13,7 +13,12 @@ export interface CachedDecision {
   board: number[];
   path: number[];
   line: string[];
-  positions: [string, string];
+  /** Seats in player order (2, or 3 for a 3-way river). */
+  positions: string[];
+  /** 3 for a 3-way river snapshot (issue #50); absent for heads-up. */
+  players?: 3;
+  /** 3-way: index into MULTIWAY_PRESETS of the spot that was solved. */
+  preset?: number;
   /** Serializable solver config used for the solve (structured clone keeps typed arrays). */
   config: unknown;
   exploitabilityPct: number;
@@ -64,6 +69,18 @@ export function planTurnJobs(items: { familyKey: string; due: boolean }[], cache
   return items.filter((it) => it.familyKey.startsWith('postflop:turn:')).sort((a, b) => Number(b.due) - Number(a.due))
     .filter((it) => !cachedFamilies.has(it.familyKey) && !inFlight.has(it.familyKey) && !seen.has(it.familyKey) && seen.add(it.familyKey))
     .slice(0, max).map((it) => ({ familyKey: it.familyKey, texture: it.familyKey.split(':').pop()! }));
+}
+
+/** Is this a 3-way river family (postflop:river:<seat>:<line>:<texture>:3way)? */
+export const isThreeWayFamily = (f: string) => f.startsWith('postflop:river:') && f.endsWith(':3way');
+
+export interface River3Job { familyKey: string; texture: string; seat: string }
+/** Background work for 3-way river reviews (issue #50): same rules as turn jobs. */
+export function planRiver3Jobs(items: { familyKey: string; due: boolean }[], cachedFamilies: Set<string>, inFlight: Set<string>, max = 3): River3Job[] {
+  const seen = new Set<string>();
+  return items.filter((it) => isThreeWayFamily(it.familyKey)).sort((a, b) => Number(b.due) - Number(a.due))
+    .filter((it) => !cachedFamilies.has(it.familyKey) && !inFlight.has(it.familyKey) && !seen.has(it.familyKey) && seen.add(it.familyKey))
+    .slice(0, max).map((it) => { const f = it.familyKey.split(':'); return { familyKey: it.familyKey, texture: f[4], seat: f[2] }; });
 }
 
 /** Picks a cached decision for a family: least used first, never the excluded keys (the missed original). */

@@ -264,6 +264,33 @@ test('turn reviews are solved in the background and served from the cache', asyn
   expect(d.scenario).toMatchObject({ kind: 'postflop', familyKey: 'postflop:turn:BB:start:K-r', variation: 'near' });
 });
 
+test('3-way river reviews are solved in the background and served from the cache', async ({ page }) => {
+  test.setTimeout(180_000);
+  const fam = 'postflop:river:SB:start:K-2c:3way';
+  await page.addInitScript((fam) => {
+    if (sessionStorage.getItem('seeded')) return;
+    sessionStorage.setItem('seeded', '1');
+    localStorage.setItem('opengecko.learning.v1', JSON.stringify({ v: 1, createdAt: Date.now(), decisions: [], archivedCount: 0, handClock: 10,
+      settings: { config: { variation: { bgPollMs: 1000, bgIterations: 60, bgTargetPct: 1 }, grading: { maxExploitability: 0.05 }, session: { structured: false } } },
+      schedule: [{ key: `post.value_bet|${fam}`, concept: 'post.value_bet', familyKey: fam, kind: 'postflop', step: 0, ease: 2.3, dueHand: 0, dueAt: null, interval: 5, createdAt: 0,
+        reps: 0, lapses: 0, lastQuality: null, lastReviewAt: null, pending: [], history: [], stability: null, difficulty: null }] }));
+  }, fam);
+  await page.goto('/');
+  await expect.poll(() => page.evaluate((fam) => new Promise((res) => {
+    const r = indexedDB.open('opengecko-variations');
+    r.onupgradeneeded = () => r.transaction.abort(); // don't create the DB before the app does
+    r.onsuccess = () => { try { const t = r.result.transaction('meta', 'readonly').objectStore('meta').getAll(); t.onsuccess = () => { res(t.result.some((x) => x.familyKey === fam)); r.result.close(); }; } catch { r.result.close(); res(false); } };
+    r.onerror = (e) => { e.preventDefault(); res(false); };
+  }), fam), { timeout: 150_000, intervals: [2000] }).toBe(true);
+  await page.getByLabel('Drill').selectOption('any');
+  await page.getByRole('button', { name: 'Review mistakes', exact: true }).click();
+  await expect(page.locator('.q-title').first()).toContainText('3-way', { timeout: 20_000 });
+  await expect(page.getByText('Solving the 3-way river')).toHaveCount(0);
+  await page.locator('.drill .act:enabled').first().click();
+  const d = await page.evaluate(() => JSON.parse(localStorage.getItem('opengecko.learning.v1')).decisions.at(-1));
+  expect(d.scenario).toMatchObject({ kind: 'postflop', familyKey: fam, variation: 'near' });
+});
+
 test('compare with others: export, import and per-bucket deltas, all offline', async ({ page }) => {
   test.setTimeout(90_000);
   const requests = [];
