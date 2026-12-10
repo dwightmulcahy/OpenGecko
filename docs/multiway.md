@@ -59,4 +59,6 @@ Measured with Node on one core. Turn and flop 3-way solves aren't supported. The
 - **Trainer → Postflop → 3-way presets** (`MULTIWAY_PRESETS`): BTN open with SB and BB calls; CO open with BTN and BB calls; a 3-bet pot (SB 3-bets, BB and BTN call, SPR 3); the first spot on a paired monotone board. Each solves in 3–12 s on the bench (`npm run bench` runs all of them) (200 iterations or 0.3% of pot for the worst player). Decisions are dealt by walking the average strategy and stopping at a random node; the hero is whoever acts there. Grading uses `actionEVs` (EV loss as % of pot); decisions are captured with `spot.players`, `spotGroup: '3-way'` and the family tag `3way`. The table shows both opponents, their bets and folds.
 - Loading any heads-up tree (Solver or Trainer) replaces the 3-way tree in the worker; the trainer then falls back to the heads-up spot picker.
 
-Not yet: 3-way flop/turn trees, unequal stacks, full 3-way hands in "Play full hands", and 3-way spots in the variation cache.
+Due 3-way reviews are served from the background variation cache (see `docs/learning/variations.md`).
+
+Not yet: 3-way flop/turn trees (#52), unequal stacks (#51), full 3-way hands in "Play full hands" (#50).

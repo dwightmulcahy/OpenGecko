@@ -67,3 +67,11 @@ The test sets up a learner who knows the exact answer for 200 trained scenarios 
 - **Cache size:** capped at `variation.cacheBytes` (200 MB). The least recently used entries are evicted first; sizes count typed arrays exactly.
 - **Serving:** when a due turn review is picked, the trainer takes the least-used cached decision for that family (`chooseCached`) and presents it without the solver, recorded as a near variation. With nothing cached yet, it falls back to the loaded tree and **never waits**.
 - **Parameters:** `variation.bgIterations` (400), `bgTargetPct` (1% of the pot), `bgPollMs` (10 s), `bgQueue` (3).
+
+## 3-way river reviews (issue #50)
+
+Families tagged `3way` (`postflop:river:<seat>:<line>:<texture>:3way`) are pre-solved the same way as turn reviews:
+
+- `planRiver3Jobs` picks scheduled 3-way families with nothing cached (due first). The background solver picks a 3-way preset that seats the hero, deals a new river with the family's texture, solves it (`build3`, same `bgIterations` / `bgTargetPct`, same exploitability gate and cool-down) and snapshots **every** decision in the tree (a river tree has a few dozen nodes), each stored under its own family with `players: 3` and the preset index.
+- A due 3-way review is served from the cache (`serveCached3`) as a `near` variation with no solve; with nothing cached it falls back to the loaded tree or the spot picker.
+- When turn and 3-way jobs are both waiting, the due one goes first; turn wins ties.
