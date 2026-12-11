@@ -718,7 +718,7 @@ export function trainerView(): HTMLElement {
   async function loadMultiway(i: number) {
     const preset = MULTIWAY_PRESETS()[i];
     const cfg = multiwayConfig(preset);
-    clear(stage, h('div', { class: 'empty' }, h('h3', null, `Solving the 3-way ${cfg.board.length === 4 ? 'turn' : 'river'}…`), h('p', { class: 'muted solve-progress' }, 'Building tree')));
+    clear(stage, h('div', { class: 'empty' }, h('h3', null, `Solving the 3-way ${STREET3[cfg.board.length].toLowerCase()}…`), h('p', { class: 'muted solve-progress' }, 'Building tree')));
     session.set(false, null, NaN, undefined, 'trainer3');
     session.setBusy(true);
     try {
@@ -743,18 +743,19 @@ export function trainerView(): HTMLElement {
     for (let tries = 0; tries < 40; tries++) {
       const path: number[] = [], line: string[] = [];
       // turn trees: half the decisions come from the river
-      const wantRiver = tw.config.board.length === 5 || Math.random() < 0.5;
+      // decisions spread evenly over the streets the tree covers
+      const wantLen = tw.config.board.length + Math.floor(Math.random() * (6 - tw.config.board.length));
       let v: MultiNodeView | null = null;
       for (let step = 0; step < 20; step++) {
         v = await node3(path);
         if (v.kind === 'chance') {
           const c = v.cards[Math.floor(Math.random() * v.cards.length)];
-          line.push(`River ${cardToString(c)}`);
+          line.push(`${STREET3[v.board.length + 1]} ${cardToString(c)}`);
           path.push(c);
           continue;
         }
         if (v.kind !== 'action') { v = null; break; }
-        if ((v.board.length === 5) === wantRiver && Math.random() < 0.45) break;
+        if (v.board.length === wantLen && Math.random() < 0.45) break;
         const n = v.hands[v.player].length, freqs = v.actions.map((_, a) => { let t = 0; for (let h2 = 0; h2 < n; h2++) t += v!.reach[v!.player][h2] * v!.strategy![a * n + h2]; return t; });
         const a = weightedPick(freqs);
         if (a < 0) { v = null; break; }
@@ -795,14 +796,14 @@ export function trainerView(): HTMLElement {
     const n = v.hands[hero].length, k = v.hands[hero][hi], heroCards = comboCards(k);
     const evs = ctx.evs ?? await solverClient.request<Float32Array[]>({ type: 'actionEVs', path });
     const options: Option[] = v.actions.map((a, ai) => ({ label: a.label, kind: a.kind, color: actionColor(a.kind, ai, v.actions), freq: v.strategy![ai * n + hi], ev: evs[ai][hi] }));
-    const st = v.board.length === 4 ? 'Turn' : 'River';
+    const st = STREET3[v.board.length];
     const liveInv = v.invested.filter((_, q) => v.live & (1 << q));
     // this street's bets sit in front of the players; earlier streets are in the pot
     const base = cfg.startingPot / 3, streetStart = Math.min(...liveInv), maxInv = Math.max(...liveInv);
     const facing = Math.max(0, maxInv - v.invested[hero]);
     const villains = [0, 1, 2].filter((q) => q !== hero && v.live & (1 << q));
     // table: both villains live with their bets, folded players greyed out
-    const riverAt = line.map((l) => l.startsWith('River ')).lastIndexOf(true), thisStreet = line.slice(riverAt + 1);
+    const dealtAt = line.map((l) => /^(Turn|River) /.test(l)).lastIndexOf(true), thisStreet = line.slice(dealtAt + 1);
     const lastBy = (seat: string) => [...thisStreet].reverse().find((l) => l.startsWith(seat + ' '))?.slice(seat.length + 1);
     const tseats: TableState['seats'] = {};
     for (const st of SEATS) tseats[st] = { status: 'folded', stack: 100 };
@@ -851,6 +852,7 @@ export function trainerView(): HTMLElement {
     };
     renderQuestion(`${st} · 3-way · you are ${seats[hero]} · pot ${fmt(v.pot, 2)} bb`, line.length ? line.join(' → ') : `Start of the ${st.toLowerCase()}.`, table, options, answer, false, undefined, [], null);
   }
+  const STREET3: Record<number, 'Flop' | 'Turn' | 'River'> = { 3: 'Flop', 4: 'Turn', 5: 'River' };
   const popcount3 = (m: number) => (m & 1) + ((m >> 1) & 1) + ((m >> 2) & 1);
 
   /** "Payouts 40/27/19/14 · others 12/35/8 bb" for a tournament tree. */
@@ -1062,7 +1064,7 @@ export function trainerView(): HTMLElement {
   }
 
   // ------------------------------------------------- 3-way full hands (issue #50)
-  async function startFullHand3() {
+  async function startFullHand3(): Promise<unknown> {
     clear(stage, h('p', { class: 'muted' }, 'Dealing…'));
     const tw = threeWay!, seats = tw.preset.positions;
     const root = await node3([]);
@@ -1083,7 +1085,7 @@ export function trainerView(): HTMLElement {
   }
 
   /** Plays opponents by their solver strategy for the dealt hands until the hero acts or the hand ends. */
-  async function advance3() {
+  async function advance3(): Promise<unknown> {
     const st = hand!, three = st.three!, seats = threeWay!.preset.positions;
     for (let guard = 0; guard < 60; guard++) {
       const v = await node3(st.path);
@@ -1101,8 +1103,9 @@ export function trainerView(): HTMLElement {
       }
       if (v.kind === 'chance') {
         const dead = three.cards.flat(), live = v.cards.filter((c) => !dead.includes(c));
+        if (!live.length) return startFullHand3(); // every sampled card is in someone's hand: deal again
         const c = live[Math.floor(Math.random() * live.length)];
-        st.line.push(`River ${cardToString(c)}`);
+        st.line.push(`${STREET3[v.board.length + 1]} ${cardToString(c)}`);
         st.path.push(c);
         continue;
       }

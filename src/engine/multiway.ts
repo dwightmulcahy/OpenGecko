@@ -25,6 +25,11 @@ export interface MultiwayConfig {
   startingPot: number;
   /** Stack behind for all three (used when `stacks` is absent). */
   effectiveStack: number;
+  /**
+   * Flop trees (issue #52): deal only this many turn cards, and this many river cards after each,
+   * chosen at random with `seed` (default: every card; a flop tree without sampling is far too big).
+   */
+  runouts?: { turns: number; rivers: number; seed?: number };
   /** Each player's stack behind, in action order (issue #51); overrides `effectiveStack`. */
   stacks?: [number, number, number];
   /** Per player, in action order. */
@@ -33,7 +38,7 @@ export interface MultiwayConfig {
 }
 
 const enum K { Action, Terminal, Chance }
-/** `card`: the river card dealt on this node's path (-1 before the river, or on a river-only tree). */
+/** `card`: id of the cards dealt on this node's path (index into `deals`; 0 = none yet). */
 interface ActionNode {
   t: K.Action; player: number; actions: Action[]; children: Node[]; card: number;
   regrets: Float32Array | null; cumStrat: Float32Array | null;
@@ -41,8 +46,8 @@ interface ActionNode {
 }
 /** `layers`: main and side pots (amount, eligible players); built once per terminal. */
 interface TerminalNode { t: K.Terminal; live: number; invested: [number, number, number]; pot: number; card: number; layers?: Pot[] }
-/** Deals the river (issue #52): one child per card not on the board. */
-interface ChanceNode { t: K.Chance; cards: number[]; children: Node[]; live: number; invested: [number, number, number]; pot: number; card: number }
+/** Deals the turn or river (issue #52): one child per card dealt (all unseen cards, or a sample); `f` weights each child. */
+interface ChanceNode { t: K.Chance; cards: number[]; children: Node[]; live: number; invested: [number, number, number]; pot: number; card: number; f: number }
 type Node = ActionNode | TerminalNode | ChanceNode;
 
 export interface MultiwayProgress { iteration: number; exploitability: [number, number, number]; exploitabilityPct: number; ms: number }
@@ -94,7 +99,7 @@ export class MultiwaySolver {
   readonly root: Node;
   readonly hands: Int32Array[] = [];
   readonly w0: Float32Array[] = [];
-  /** Per river card (-1 = the configured 5-card board): hand strengths and hands sorted by strength, per player. */
+  /** Per deal id (river boards only): hand strengths and hands sorted by strength, per player. */
   private readonly ranked = new Map<number, { strength: Int32Array[]; ord: Int32Array[] }>();
   /** byCard[q][c]: q's hand indexes holding card c. */
   private readonly byCard: number[][][] = [];
@@ -111,7 +116,7 @@ export class MultiwaySolver {
   private allocated = false;
 
   constructor(cfg: MultiwayConfig) {
-    if (cfg.board.length !== 4 && cfg.board.length !== 5) throw new Error('The 3-way solver handles turn and river spots (4 or 5 board cards)');
+    if (cfg.board.length < 3 || cfg.board.length > 5) throw new Error('The 3-way solver handles flop, turn and river spots (3–5 board cards)');
     if (new Set(cfg.board).size !== cfg.board.length) throw new Error('Duplicate board cards');
     if (!(cfg.startingPot > 0) || !(cfg.effectiveStack >= 0)) throw new Error('Bad pot or stack');
     if (cfg.stacks && (cfg.stacks.length !== 3 || cfg.stacks.some((x) => !(x > 0)))) throw new Error('Each stack must be positive');
@@ -137,30 +142,75 @@ export class MultiwaySolver {
     }
     // compatible (card-disjoint) triples, counted with unit weights
     const ones = this.hands.map((hs) => new Float32Array(hs.length).fill(1)), cnt = new Float32Array(this.hands[0].length);
-    this.terminalValues({ t: K.Terminal, live: 1, invested: [0, 0, 0], pot: 1, card: -1 }, 0, ones, cnt);
+    this.terminalValues({ t: K.Terminal, live: 1, invested: [0, 0, 0], pot: 1, card: 0 }, 0, ones, cnt);
     this.tripleCount = Math.round(cnt.reduce((a, b) => a + b, 0));
     if (!this.tripleCount) throw new Error('No card-compatible hand combinations');
     const third = cfg.startingPot / 3;
-    this.root = this.build(0, [0, 0, 0], [third, third, third], 0b111, 0b111, 0, stacksOf(cfg), -1);
+    this.root = this.build(0, [0, 0, 0], [third, third, third], 0b111, 0b111, 0, stacksOf(cfg), 0);
   }
 
-  /** Strengths and strength order for the board after `card` (-1: the configured river board). */
-  private rankedAt(card: number) {
-    let r = this.ranked.get(card);
+  /** Cards dealt after the configured board, per deal id (0 = none). */
+  private readonly deals: number[][] = [[]];
+  private readonly dealIds = new Map<string, number>([['', 0]]);
+  private dealId(cards: number[]) {
+    const key = cards.join(',');
+    let id = this.dealIds.get(key);
+    if (id === undefined) { id = this.deals.length; this.deals.push(cards); this.dealIds.set(key, id); }
+    return id;
+  }
+
+  /** Strengths and strength order on a river board (deal id). */
+  private rankedAt(deal: number) {
+    let r = this.ranked.get(deal);
     if (r) return r;
-    const board = card < 0 ? this.cfg.board : [...this.cfg.board, card];
+    const board = this.boardAt(deal);
     if (board.length !== 5) throw new Error('Showdown before the river');
-    const strength = this.hands.map((hs) => Int32Array.from(hs, (k) => (k >= 0 && !board.includes(COMBO_C1[k]) && !board.includes(COMBO_C2[k]) ? evaluate([COMBO_C1[k], COMBO_C2[k], ...board]) : -1)));
+    const strength = this.hands.map((hs) => Int32Array.from(hs, (k) => (!board.includes(COMBO_C1[k]) && !board.includes(COMBO_C2[k]) ? evaluate([COMBO_C1[k], COMBO_C2[k], ...board]) : -1)));
     const ord = strength.map((st) => Int32Array.from([...st.keys()].sort((x, y) => st[x] - st[y])));
     r = { strength, ord };
-    this.ranked.set(card, r);
+    this.ranked.set(deal, r);
     return r;
   }
 
-  /** Board at a node. */
-  boardAt(card: number) { return card < 0 ? [...this.cfg.board] : [...this.cfg.board, card]; }
-  /** 1 / river cards possible once the three hands are known. */
-  private readonly chanceFactor = 1 / (52 - 4 - 6);
+  /** Board at a node (its deal id). */
+  boardAt(deal: number) { return [...this.cfg.board, ...this.deals[deal]]; }
+
+  /**
+   * Cards a chance node deals after `deal`: every unseen card, or a fixed sample when `runouts` is set
+   * (same sample wherever the same cards were dealt before), with the weight per child: with N unseen
+   * cards and K dealt, f = N / (K·(N − 6)), so a hand triple (which blocks 6 of the N) gets total weight 1
+   * in expectation (exactly 1 when every card is dealt).
+   */
+  private sampleFor(deal: number): { cards: number[]; f: number } {
+    const board = this.boardAt(deal), unseen: number[] = [];
+    for (let c = 0; c < 52; c++) if (!board.includes(c)) unseen.push(c);
+    const ro = this.cfg.runouts, want = ro ? (board.length === 3 ? ro.turns : ro.rivers) : unseen.length;
+    let cards = unseen;
+    if (want < unseen.length) {
+      let x = ((ro?.seed ?? 1) * 2654435761 + deal * 40503 + 12345) >>> 0;
+      const rnd = () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 4294967296; };
+      const pool = unseen.slice();
+      for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+      cards = pool.slice(0, Math.max(1, want)).sort((a, b) => a - b);
+    }
+    return { cards, f: unseen.length / (cards.length * (unseen.length - 6)) };
+  }
+
+  /** Next street once betting closes: deal a card (chance node) or, on the river, the terminal. */
+  private street(deal: number, live: number, invested: [number, number, number], left: [number, number, number]): Node {
+    const pot = invested[0] + invested[1] + invested[2];
+    if (popcount(live) === 1 || this.boardAt(deal).length === 5) return { t: K.Terminal, live, invested, pot, card: deal, layers: sidePots(live, invested) };
+    let canAct = 0;
+    for (let q = 0; q < 3; q++) if (live & (1 << q) && left[q] > 1e-9) canAct |= 1 << q;
+    const { cards, f } = this.sampleFor(deal), children: Node[] = [];
+    for (const c of cards) {
+      const nd = this.dealId([...this.deals[deal], c]);
+      const first = [0, 1, 2].find((q) => canAct & (1 << q)) ?? 0;
+      // players who are all-in can't act; with fewer than two able to act, run out the board
+      children.push(popcount(canAct) >= 2 ? this.build(first, [0, 0, 0], invested, live, canAct, 0, left, nd) : this.street(nd, live, invested, left));
+    }
+    return { t: K.Chance, cards, children, live, invested, pot, card: deal, f };
+  }
 
   /** Reach with every hand holding `card` removed. */
   private dealt(reach: Float32Array[], card: number): Float32Array[] {
@@ -175,24 +225,7 @@ export class MultiwaySolver {
   private build(player: number, to: [number, number, number], start: [number, number, number], live: number, pending: number, raises: number, stk: [number, number, number], card: number): Node {
     const invested: [number, number, number] = [start[0] + to[0], start[1] + to[1], start[2] + to[2]];
     const pot = invested[0] + invested[1] + invested[2];
-    const terminal = (c: number): TerminalNode => ({ t: K.Terminal, live, invested, pot, card: c, layers: sidePots(live, invested) });
-    if (popcount(live) === 1) return terminal(card);
-    if (pending === 0) {
-      // turn closed: deal the river; players who are all-in can't act on it
-      if (this.cfg.board.length === 4 && card < 0) {
-        const left: [number, number, number] = [stk[0] - to[0], stk[1] - to[1], stk[2] - to[2]], cards: number[] = [], children: Node[] = [];
-        let canAct = 0;
-        for (let q = 0; q < 3; q++) if (live & (1 << q) && left[q] > 1e-9) canAct |= 1 << q;
-        for (let c = 0; c < 52; c++) {
-          if (this.cfg.board.includes(c)) continue;
-          cards.push(c);
-          const first = [0, 1, 2].find((q) => canAct & (1 << q)) ?? 0;
-          children.push(popcount(canAct) >= 2 ? this.build(first, [0, 0, 0], invested, live, canAct, 0, left, c) : terminal(c));
-        }
-        return { t: K.Chance, cards, children, live, invested, pot, card };
-      }
-      return terminal(card);
-    }
+    if (popcount(live) === 1 || pending === 0) return this.street(card, live, invested, [stk[0] - to[0], stk[1] - to[1], stk[2] - to[2]]);
     const liveQs = [0, 1, 2].filter((q) => live & (1 << q));
     const maxTo = Math.max(...liveQs.map((q) => to[q]));
     const facing = maxTo - to[player];
@@ -391,7 +424,7 @@ export class MultiwaySolver {
   /** Player p's terminal values (Σ over opponents' compatible reach) — exposed for tests. */
   showdownValues(live: number, invested: [number, number, number], p: number, reach: Float32Array[]): Float32Array {
     const out = new Float32Array(this.hands[p].length);
-    this.terminalValues({ t: K.Terminal, live, invested, pot: invested[0] + invested[1] + invested[2], card: -1 }, p, reach, out);
+    this.terminalValues({ t: K.Terminal, live, invested, pot: invested[0] + invested[1] + invested[2], card: 0 }, p, reach, out);
     return out;
   }
 
@@ -451,10 +484,10 @@ export class MultiwaySolver {
 
   /** Average over river cards: each card's subtree with the hands holding it removed. */
   private chance(node: ChanceNode, p: number, reach: Float32Array[], sub: (child: Node, r: Float32Array[]) => Float32Array): Float32Array {
-    const out = new Float32Array(this.hands[p].length), f = this.chanceFactor;
+    const out = new Float32Array(this.hands[p].length), f = node.f;
     node.children.forEach((child, i) => {
       const c = node.cards[i], v = sub(child, this.dealt(reach, c));
-      for (const h of this.byCard[p][c]) v[h] = 0; // p can't hold the river card
+      for (const h of this.byCard[p][c]) v[h] = 0; // p can't hold the dealt card
       for (let h = 0; h < out.length; h++) out[h] += f * v[h];
     });
     return out;
@@ -498,7 +531,7 @@ export class MultiwaySolver {
   /** Total weight of compatible triples at the root (normalises values to chips per hand). */
   private tripleWeight(): number {
     const c = new Float32Array(this.hands[0].length);
-    this.terminalValues({ t: K.Terminal, live: 1, invested: [0, 0, 0], pot: 1, card: -1 }, 0, this.w0, c);
+    this.terminalValues({ t: K.Terminal, live: 1, invested: [0, 0, 0], pot: 1, card: 0 }, 0, this.w0, c);
     let s = 0;
     for (let h = 0; h < c.length; h++) s += c[h] * this.w0[0][h];
     return s;
@@ -573,7 +606,7 @@ export class MultiwaySolver {
     // normaliser: opponents' compatible reach for each hand
     const norm = new Float32Array(this.hands[p].length);
     this.terminalValues({ t: K.Terminal, live: 1 << p, invested: [0, 0, 0], pot: 1, card: node.card }, p, reach, norm);
-    if (node.card >= 0) for (const h of this.byCard[p][node.card]) norm[h] = 0; // can't hold the river card
+    for (const c of this.deals[node.card]) for (const h of this.byCard[p][c]) norm[h] = 0; // can't hold a dealt card
     return node.children.map((c) => {
       const v = this.evalPass(c, p, reach, false);
       for (let h = 0; h < v.length; h++) v[h] = norm[h] > 1e-12 ? v[h] / norm[h] : NaN;
