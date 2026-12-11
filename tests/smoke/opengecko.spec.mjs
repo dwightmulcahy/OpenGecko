@@ -412,3 +412,18 @@ test('solver tab: a 3-way river with a short stack solves', async ({ page }) => 
   await page.locator('.multiway .act', { hasText: 'Check' }).first().click();
   await expect(page.locator('.multiway .act', { hasText: 'All-in 12.5' })).toBeVisible();
 });
+
+test('solver tab: a 3-way flop solves on sampled runouts and deals a sampled turn', async ({ page }) => {
+  test.setTimeout(150_000);
+  await page.goto('/#solver');
+  await page.getByRole('button', { name: '3 players' }).click();
+  await page.locator('.multiway label', { hasText: 'Example' }).locator('select').selectOption({ label: 'Flop · 3-way · BTN open, SB and BB call (sampled runouts)' });
+  await page.locator('.multiway label', { hasText: 'Target exploitability' }).locator('input').fill('5');
+  await page.getByRole('button', { name: 'Solve 3-way' }).click();
+  await expect(page.locator('.multiway .solve-status')).toContainText('on the sampled runouts', { timeout: 120_000 });
+  for (let i = 0; i < 3; i++) await page.locator('.multiway .act', { hasText: 'Check' }).first().click();
+  await expect(page.locator('.multiway .to-act')).toContainText('Deal the turn (5 sampled cards)');
+  await expect(page.locator('.multiway .card-picker button:enabled')).toHaveCount(5);
+  await page.locator('.multiway .card-picker button:enabled').first().click();
+  await expect(page.locator('.multiway .board .card')).toHaveCount(4);
+});

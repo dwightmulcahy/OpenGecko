@@ -35,6 +35,15 @@ A 4-card board adds a **chance node** wherever the turn betting closes with two 
 
 The turn preset (BTN open, SB and BB call, Ks9d5c3h, one 50% bet size, no raises, 42/38/36 combos) has about 3,500 decision nodes. It reaches 0.5% of the pot in about 60 iterations, about 25 s in Node and about 20 s in the browser. Turn 3-way reviews are not background-solved (too heavy for idle time); only river ones are.
 
+## Flop spots: sampled runouts (issue #52)
+
+A full 3-way flop tree (every turn, then every river) is far too big. Flop spots therefore set `runouts: { turns, rivers, seed }`: each turn chance node deals the same `turns` cards, and each river chance node deals `rivers` cards for that turn. The cards are picked at random from a seeded generator, so the same seed gives the same tree.
+
+- **Weighting:** with N unseen cards and K dealt, each child weighs f = N / (K·(N − 6)). A hand triple blocks 6 of the N cards, so its runouts total 1 in expectation, and exactly 1 when every card is dealt. With every card dealt, values match enumeration over all turns and rivers exactly (unit test, check-down tree).
+- **What "solved" means:** exploitability is measured on the sampled tree. It shows convergence on those runouts, not distance from the full-runout equilibrium; the Solver tab says "on the sampled runouts".
+- **Preset:** "Flop · 3-way · BTN open, SB and BB call" (Ks9d5c, 5 turns × 4 rivers, one 50% bet size, no raises) has about 7,600 decision nodes and needs about 5 MB. The trainer solves it to 1% of the pot in about 20 s in the browser; 100 iterations reach 0.22% in about 47 s in Node.
+- **Trainer:** decisions are spread evenly over the flop, turn and river, with turn and river cards taken from the sample. Full hands deal from the sample and redeal if every sampled card is in someone's hand.
+
 ## Unequal stacks and side pots (issue #51)
 
 `MultiwayConfig.stacks` gives each player's stack behind; `effectiveStack` fills all three when it's absent.
@@ -89,4 +98,4 @@ Due 3-way reviews are served from the background variation cache (see `docs/lear
 
 - **Play full hands** with a 3-way tree loaded deals all three hands without card overlaps. The hero is a random seat; both opponents play their dealt hands by the solver's average strategy, and the river card on turn trees avoids all six hole cards. Every hero decision is graded and saved to the hand history. At the end, live opponents' cards are shown, the pot goes to the best hand (split on ties), and stacks are updated.
 
-Not yet: 3-way flop trees (#52).
+Flop trees use sampled runouts (above).

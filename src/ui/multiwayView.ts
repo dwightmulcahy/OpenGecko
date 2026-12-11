@@ -17,7 +17,7 @@ const COLORS = ['#5b9cf6', '#8bd17c', '#f0a33a'];
 
 export function multiwayPanel(): HTMLElement {
   const p0 = MULTIWAY_PRESETS()[0];
-  const board = new CardsInput(p0.board, 4, 5, 'Board, 4 or 5 cards (turn or river)', undefined, 5);
+  const board = new CardsInput(p0.board, 3, 5, 'Board, 3–5 cards (flop, turn or river)', undefined, 5);
   const pot = h('input', { type: 'number', min: 0.1, step: 0.5, value: p0.pot });
   const stackIn = (v: number, i: number) => h('input', { type: 'number', min: 0.5, step: 0.5, value: v, 'aria-label': `Seat ${i + 1} stack` }) as HTMLInputElement;
   const stacks = (p0.stacks ?? [p0.stack, p0.stack, p0.stack]).map(stackIn);
@@ -28,6 +28,8 @@ export function multiwayPanel(): HTMLElement {
   const raise = h('input', { type: 'text', class: 'size-in', value: p0.sizes[0][1], 'aria-label': '3-way raise sizes' }) as HTMLInputElement;
   const cap = h('input', { type: 'number', min: 0, max: 3, step: 1, value: p0.cap });
   const iters = h('input', { type: 'number', min: 10, step: 10, value: 200 });
+  const turnsIn = h('input', { type: 'number', min: 1, max: 49, step: 1, value: p0.runouts?.turns ?? 5, 'aria-label': 'Turn cards' }) as HTMLInputElement;
+  const riversIn = h('input', { type: 'number', min: 1, max: 48, step: 1, value: p0.runouts?.rivers ?? 4, 'aria-label': 'River cards' }) as HTMLInputElement;
   const target = h('input', { type: 'number', min: 0.05, step: 0.05, value: 0.3 });
   const presetSel = h('select', { onchange: () => apply(MULTIWAY_PRESETS()[Number(presetSel.value)]) },
     ...MULTIWAY_PRESETS().map((e, i) => h('option', { value: String(i) }, e.name)));
@@ -36,23 +38,25 @@ export function multiwayPanel(): HTMLElement {
     stacks.forEach((s, i) => { s.value = String((p.stacks ?? [p.stack, p.stack, p.stack])[i]); });
     ranges.forEach((r, i) => r.setText(p.ranges[i])); seats.forEach((s, i) => { s.value = p.positions[i]; });
     bet.value = p.sizes[0][0]; raise.value = p.sizes[0][1];
+    if (p.runouts) { turnsIn.value = String(p.runouts.turns); riversIn.value = String(p.runouts.rivers); }
   }
 
-  const status = h('div', { class: 'solve-status muted' }, 'Three players, turn or river; stacks may differ (side pots). A turn spot solves every river card: keep ranges narrow and sizes few (it can take a minute).');
+  const status = h('div', { class: 'solve-status muted' }, 'Three players, flop, turn or river; stacks may differ (side pots). Flop spots deal only a sample of turn and river cards. A turn spot solves every river card: keep ranges narrow and sizes few (it can take a minute).');
   const solveBtn = h('button', { class: 'primary', onclick: () => run() }, 'Solve 3-way');
   const stopBtn = h('button', { class: 'ghost', disabled: true, onclick: () => solverClient.request({ type: 'stop' }) }, 'Stop');
   const browser = h('div', { class: 'browser' }, h('p', { class: 'muted' }, 'Solve a 3-way spot to browse its strategy.'));
   let names: string[] = ['P1', 'P2', 'P3'];
 
   async function run() {
-    if (!board.valid || board.cards.length < 4) return toast('3-way spots start on the turn or river: enter 4 or 5 board cards', 'error');
+    if (!board.valid || board.cards.length < 3) return toast('Enter 3–5 board cards', 'error');
     if (ranges.some((r) => !r.valid)) return toast('Fix the range text first', 'error');
     names = seats.map((s) => s.value);
     if (new Set(names).size < 3) return toast('Pick three different seats', 'error');
     let cfg: MultiwayConfig;
     try {
       const sz = { bet: parseSizes(bet.value, false), raise: parseSizes(raise.value, true) };
-      cfg = { board: board.cards, ranges: ranges.map((r) => r.value) as MultiwayConfig['ranges'], startingPot: Number(pot.value), effectiveStack: Math.min(...stacks.map((s) => Number(s.value))), stacks: stacks.map((s) => Number(s.value)) as [number, number, number], sizes: [sz, sz, sz], raiseCap: Number(cap.value) };
+      cfg = { board: board.cards, ranges: ranges.map((r) => r.value) as MultiwayConfig['ranges'], startingPot: Number(pot.value), effectiveStack: Math.min(...stacks.map((s) => Number(s.value))), stacks: stacks.map((s) => Number(s.value)) as [number, number, number], sizes: [sz, sz, sz], raiseCap: Number(cap.value),
+        ...(board.cards.length === 3 ? { runouts: { turns: Number(turnsIn.value), rivers: Number(riversIn.value) } } : {}) };
     } catch (e) { return toast((e as Error).message, 'error'); }
     solveBtn.disabled = true; stopBtn.disabled = false;
     session.set(false, null, NaN, undefined, 'solver3');
@@ -64,8 +68,8 @@ export function multiwayPanel(): HTMLElement {
       const res = await solverClient.request<{ iteration: number; exploitabilityPct: number; perPlayer?: number[]; ms: number }>(
         { type: 'solve', maxIter: Number(iters.value), targetPct: Number(target.value) },
         (pr) => { status.textContent = `Iteration ${pr.iteration} · worst player's exploitability ${pr.exploitabilityPct.toFixed(2)}% of pot · ${(pr.ms / 1000).toFixed(1)}s`; });
-      status.textContent = `Done: ${res.iteration} iterations, worst player's exploitability ${res.exploitabilityPct.toFixed(2)}% of pot (${(res.ms / 1000).toFixed(1)}s).`;
-      rootStreet = cfg.board.length === 4 ? 'Turn' : 'River';
+      status.textContent = `Done: ${res.iteration} iterations, worst player's exploitability ${res.exploitabilityPct.toFixed(2)}% of pot${cfg.runouts ? ' on the sampled runouts' : ''} (${(res.ms / 1000).toFixed(1)}s).`;
+      rootStreet = ['Flop', 'Turn', 'River'][cfg.board.length - 3];
       await go([], []);
     } catch (e) {
       status.textContent = 'Error: ' + (e as Error).message;
@@ -99,7 +103,7 @@ export function multiwayPanel(): HTMLElement {
         h('div', { class: 'actions' }, ...nv.actions.map((a, i) => h('button', { class: 'act', style: `--c:${actionColor(a.kind, i, nv.actions)}`, onclick: () => go([...path, i], [...crumbs, `${names[nv.player]} ${a.label}`]) },
           h('span', null, a.label), h('b', null, pct(freqs[i], 1))))));
     } else if (nv.kind === 'chance') {
-      body = h('div', null, h('div', { class: 'to-act' }, 'Deal the river'), cardPicker(nv.cards, (c) => go([...path, c], [...crumbs, cardToString(c)])));
+      body = h('div', null, h('div', { class: 'to-act' }, nv.board.length === 3 ? `Deal the turn (${nv.cards.length} sampled cards)` : nv.cards.length < 48 - (nv.board.length - 4) ? `Deal the river (${nv.cards.length} sampled cards)` : 'Deal the river'), cardPicker(nv.cards, (c) => go([...path, c], [...crumbs, cardToString(c)])));
     } else body = h('div', { class: 'to-act' }, popcount(nv.live) === 1 ? 'Hand over: everyone else folded.' : 'Showdown.');
     const playerSel = h('div', { class: 'seg' }, ...[0, 1, 2].map((q) => h('button', { class: who === q ? 'on' : '', onclick: () => { who = q; render(); } }, names[q])));
     grid.render((r, c) => {
@@ -139,7 +143,7 @@ export function multiwayPanel(): HTMLElement {
       h('div', { class: 'row wrap' }, field('Example', presetSel), field('Board', board.el), field('Pot', pot), ...seats.map((s, i) => field(`Seat ${i + 1}`, s)), ...stacks.map((s, i) => field(`Stack ${i + 1}`, s, 'bb behind'))),
       h('p', { class: 'note' }, 'Seats and ranges are in action order: first to act, second, last.'),
       h('div', { class: 'ranges3' }, ...ranges.map((r) => r.el)),
-      h('div', { class: 'row wrap' }, field('Bet sizes', bet, '% of pot, all players'), field('Raise sizes', raise, '"3x" of the bet'), field('Raise cap', cap), field('Max iterations', iters), field('Target exploitability %', target)),
+      h('div', { class: 'row wrap' }, field('Bet sizes', bet, '% of pot, all players'), field('Raise sizes', raise, '"3x" of the bet'), field('Raise cap', cap), field('Flop: turn cards', turnsIn, 'sampled'), field('Flop: river cards', riversIn, 'per turn'), field('Max iterations', iters), field('Target exploitability %', target)),
       h('div', { class: 'row' }, solveBtn, stopBtn), status),
     h('div', { class: 'panel' }, browser));
 }

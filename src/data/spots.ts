@@ -76,6 +76,8 @@ export interface MultiwayPreset {
   potType?: '3-bet pot';
   /** Stacks behind per player in action order when they differ (issue #51). */
   stacks?: [number, number, number];
+  /** Flop spots: sampled turn and river cards (issue #52). */
+  runouts?: { turns: number; rivers: number; seed?: number };
   /** Target exploitability (% of pot) for the trainer's solve; default 0.3. */
   target?: number;
 }
@@ -107,6 +109,11 @@ export const MULTIWAY_PRESETS = (): MultiwayPreset[] => [
     positions: ['SB', 'BB', 'BTN'], sizes: [['50,allin', 'allin'], ['50,allin', 'allin'], ['50,allin', 'allin']], cap: 1,
   },
   {
+    name: 'Flop · 3-way · BTN open, SB and BB call (sampled runouts)', board: 'Ks9d5c', pot: 7.5, stack: 97.5,
+    ranges: ['88-66,A5s-A4s,KTs,QTs,JTs,T9s,98s', '99-77,A9s-A8s,K9s,Q9s,J9s,T8s,76s', 'TT-99,AJs-ATs,KQs,KJs,QJs,KQo'],
+    positions: ['SB', 'BB', 'BTN'], sizes: [['50', ''], ['50', ''], ['50', '']], cap: 0, target: 1, runouts: { turns: 5, rivers: 4, seed: 1 },
+  },
+  {
     name: 'River · 3-way · paired monotone board', board: 'Qh9h5h5c2d', pot: 7.5, stack: 97.5,
     ranges: ['88-55,A5s-A3s,KTs,QTs,JTs,T9s,98s,87s', '99-66,A9s-A6s,K9s,Q9s,J9s,T8s,97s,76s', 'TT-77,AJs-ATs,KQs,KJs,QJs,AJo,KQo'],
     positions: ['SB', 'BB', 'BTN'], sizes: [['50', '3x'], ['50', '3x'], ['50', '3x']], cap: 1,
@@ -115,7 +122,7 @@ export const MULTIWAY_PRESETS = (): MultiwayPreset[] => [
 
 export function multiwayConfig(p: MultiwayPreset, board = p.board): MultiwayConfig {
   return {
-    board: parseCards(board), ranges: p.ranges.map((r) => parseRange(r)) as MultiwayConfig['ranges'], startingPot: p.pot, effectiveStack: p.stack, ...(p.stacks ? { stacks: p.stacks } : {}),
+    board: parseCards(board), ranges: p.ranges.map((r) => parseRange(r)) as MultiwayConfig['ranges'], startingPot: p.pot, effectiveStack: p.stack, ...(p.stacks ? { stacks: p.stacks } : {}), ...(p.runouts ? { runouts: p.runouts } : {}),
     sizes: p.sizes.map(([b, r]) => ({ bet: parseSizes(b, false), raise: parseSizes(r, true) })) as MultiwayConfig['sizes'], raiseCap: p.cap,
   };
 }
