@@ -74,14 +74,19 @@ export function planTurnJobs(items: { familyKey: string; due: boolean }[], cache
 /** Is this a 3-way river family (postflop:river:<seat>:<line>:<texture>:3way)? */
 export const isThreeWayFamily = (f: string) => f.startsWith('postflop:') && f.endsWith(':3way');
 
-export interface River3Job { familyKey: string; texture: string; seat: string }
-/** Background work for 3-way river reviews (issue #50): same rules as turn jobs. */
-export function planRiver3Jobs(items: { familyKey: string; due: boolean }[], cachedFamilies: Set<string>, inFlight: Set<string>, max = 3): River3Job[] {
+export type Street3 = 'flop' | 'turn' | 'river';
+export interface ThreeWayJob { familyKey: string; texture: string; seat: string; street: Street3 }
+/**
+ * Background work for 3-way reviews (issues #50, #62): same rules as turn jobs, for the streets enabled
+ * in `variation.bg3wayStreets` (turn and flop trees take tens of seconds, so flop is opt-in).
+ */
+export function planThreeWayJobs(items: { familyKey: string; due: boolean }[], cachedFamilies: Set<string>, inFlight: Set<string>, max = 3,
+  streets: readonly Street3[] = ['river', 'turn']): ThreeWayJob[] {
   const seen = new Set<string>();
-  // river only: 3-way turn trees take tens of seconds, too heavy for idle-time solving
-  return items.filter((it) => isThreeWayFamily(it.familyKey) && it.familyKey.startsWith('postflop:river:')).sort((a, b) => Number(b.due) - Number(a.due))
+  const streetOf = (f: string) => f.split(':')[1] as Street3;
+  return items.filter((it) => isThreeWayFamily(it.familyKey) && streets.includes(streetOf(it.familyKey))).sort((a, b) => Number(b.due) - Number(a.due))
     .filter((it) => !cachedFamilies.has(it.familyKey) && !inFlight.has(it.familyKey) && !seen.has(it.familyKey) && seen.add(it.familyKey))
-    .slice(0, max).map((it) => { const f = it.familyKey.split(':'); return { familyKey: it.familyKey, texture: f[4], seat: f[2] }; });
+    .slice(0, max).map((it) => { const f = it.familyKey.split(':'); return { familyKey: it.familyKey, texture: f[4], seat: f[2], street: f[1] as Street3 }; });
 }
 
 /** Picks a cached decision for a family: least used first, never the excluded keys (the missed original). */

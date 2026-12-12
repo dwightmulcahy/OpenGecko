@@ -33,7 +33,7 @@ A 4-card board adds a **chance node** wherever the turn betting closes with two 
 - **All-in on the turn:** with equal stacks everyone left is all-in, so the river is dealt straight to showdown.
 - **Tested:** a check-down tree's root values match enumeration over every compatible triple and river card; chips are conserved; every player's exploitability falls.
 
-The turn preset (BTN open, SB and BB call, Ks9d5c3h, one 50% bet size, no raises, 42/38/36 combos) has about 3,500 decision nodes. It reaches 0.5% of the pot in about 60 iterations, about 25 s in Node and about 20 s in the browser. Turn 3-way reviews are not background-solved (too heavy for idle time); only river ones are.
+The turn preset (BTN open, SB and BB call, Ks9d5c3h, one 50% bet size, no raises, 42/38/36 combos) has about 3,500 decision nodes. It reaches 0.5% of the pot in about 60 iterations, about 25 s in Node and about 20 s in the browser. Turn 3-way reviews are background-solved too, with one bet size and only the turn's decisions stored. Flop ones can be enabled with `variation.bg3wayStreets` (see `docs/learning/variations.md`).
 
 ## Flop spots: sampled runouts (issue #52)
 

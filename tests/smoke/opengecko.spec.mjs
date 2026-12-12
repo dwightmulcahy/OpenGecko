@@ -292,6 +292,39 @@ test('3-way river reviews are solved in the background and served from the cache
   expect(d.scenario).toMatchObject({ kind: 'postflop', familyKey: fam, variation: 'near' });
 });
 
+test('3-way turn reviews are solved in the background (no jank) and served from the cache', async ({ page }) => {
+  test.setTimeout(180_000);
+  const fam = 'postflop:turn:SB:start:K-r:3way';
+  await page.addInitScript((fam) => {
+    if (sessionStorage.getItem('seeded')) return;
+    sessionStorage.setItem('seeded', '1');
+    localStorage.setItem('opengecko.learning.v1', JSON.stringify({ v: 1, createdAt: Date.now(), decisions: [], archivedCount: 0, handClock: 10,
+      settings: { config: { variation: { bgPollMs: 1000, bgIterations: 30, bgTargetPct: 3 }, grading: { maxExploitability: 0.05 }, session: { structured: false } } },
+      schedule: [{ key: `post.value_bet|${fam}`, concept: 'post.value_bet', familyKey: fam, kind: 'postflop', step: 0, ease: 2.3, dueHand: 0, dueAt: null, interval: 5, createdAt: 0,
+        reps: 0, lapses: 0, lastQuality: null, lastReviewAt: null, pending: [], history: [], stability: null, difficulty: null }] }));
+  }, fam);
+  await page.goto('/');
+  // long tasks on the main thread while the background turn solve runs (it runs in a worker)
+  await page.waitForTimeout(1500);
+  await page.evaluate(() => { window.__long = []; new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__long.push(e.duration); }).observe({ type: 'longtask' }); });
+  await expect.poll(() => page.evaluate((fam) => new Promise((res) => {
+    const r = indexedDB.open('opengecko-variations');
+    r.onupgradeneeded = () => r.transaction.abort(); // don't create the DB before the app does
+    r.onsuccess = () => { try { const t = r.result.transaction('meta', 'readonly').objectStore('meta').getAll(); t.onsuccess = () => { res(t.result.some((x) => x.familyKey === fam)); r.result.close(); }; } catch { r.result.close(); res(false); } };
+    r.onerror = (e) => { e.preventDefault(); res(false); };
+  }), fam), { timeout: 150_000, intervals: [2000] }).toBe(true);
+  const long = await page.evaluate(() => window.__long);
+  expect(Math.max(0, ...long)).toBeLessThan(250);
+  await page.getByLabel('Drill').selectOption('any');
+  await page.getByRole('button', { name: 'Review mistakes', exact: true }).click();
+  await expect(page.locator('.q-title').first()).toContainText('3-way', { timeout: 20_000 });
+  await expect(page.getByText('Solving the 3-way turn')).toHaveCount(0);
+  await expect(page.locator('.q-title').first()).toContainText('Turn');
+  await page.locator('.drill .act:enabled').first().click();
+  const d = await page.evaluate(() => JSON.parse(localStorage.getItem('opengecko.learning.v1')).decisions.at(-1));
+  expect(d.scenario).toMatchObject({ kind: 'postflop', familyKey: fam, variation: 'near' });
+});
+
 test('compare with others: export, import and per-bucket deltas, all offline', async ({ page }) => {
   test.setTimeout(90_000);
   const requests = [];

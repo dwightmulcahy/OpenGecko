@@ -288,9 +288,12 @@ export function trainerView(): HTMLElement {
       // turn reviews can be served from the background cache even when no turn tree is loaded
       ...((getLearningProfile().schedule ?? []).some((it) => it.familyKey.startsWith('postflop:turn:') && !isThreeWayFamily(it.familyKey)) && !(session.solved && session.config && session.config.board.length <= 4)
         ? postflopEntries(4).filter((e) => e.street === 'turn') : []),
-      // 3-way river reviews too (issue #50)
-      ...((getLearningProfile().schedule ?? []).some((it) => isThreeWayFamily(it.familyKey)) && !session.solved && !threeWay && !(drill === 'postflop' || getLearningProfile().decisions.length >= 10)
-        ? postflopEntries(5) : []),
+      // 3-way reviews too (issues #50, #62): entries for the earliest street with a scheduled 3-way family
+      ...((): CatalogEntry[] => {
+        if (session.solved || threeWay || drill === 'postflop' || getLearningProfile().decisions.length >= 10) return [];
+        const sts = (getLearningProfile().schedule ?? []).filter((it) => isThreeWayFamily(it.familyKey)).map((it) => it.familyKey.split(':')[1]);
+        return sts.length ? postflopEntries(sts.includes('flop') ? 3 : sts.includes('turn') ? 4 : 5) : [];
+      })(),
       ...pushfoldEntries(drill === 'pushfold' ? pfPresetSel.value : ''),
       ...rangeDrillEntries(spot ? [spot] : charts, session.solved && session.config ? { street: streetOf(session.config.board)!.toLowerCase() as Street } : null),
     ];
