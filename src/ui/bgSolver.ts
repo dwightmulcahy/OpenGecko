@@ -79,7 +79,8 @@ async function runJob(job: TurnJob) {
  * on 5 × 4 sampled runouts), and only the first street's decisions, at most `bg3wayMaxDecisions`.
  */
 async function runJob3(job: ThreeWayJob) {
-  const fits = MULTIWAY_PRESETS().map((p, i) => [p, i] as const).filter(([p]) => (p.positions as string[]).includes(job.seat));
+  // cash presets only: review families don't record the format, and ICM trees are river only
+  const fits = MULTIWAY_PRESETS().map((p, i) => [p, i] as const).filter(([p]) => !p.tournament && (p.positions as string[]).includes(job.seat));
   const [preset, pi] = fits[Math.floor(Math.random() * fits.length)] ?? [];
   const len = { flop: 3, turn: 4, river: 5 }[job.street];
   const board = preset && boardForTexture(job.texture, len, Math.random);

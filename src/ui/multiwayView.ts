@@ -28,6 +28,11 @@ export function multiwayPanel(): HTMLElement {
   const raise = h('input', { type: 'text', class: 'size-in', value: p0.sizes[0][1], 'aria-label': '3-way raise sizes' }) as HTMLInputElement;
   const cap = h('input', { type: 'number', min: 0, max: 3, step: 1, value: p0.cap });
   const iters = h('input', { type: 'number', min: 10, step: 10, value: 200 });
+  // tournament (ICM, issue #61): payouts and the stacks of players not in the hand
+  const icmBox = h('input', { type: 'checkbox', checked: !!p0.tournament, 'aria-label': 'Tournament (ICM)' }) as HTMLInputElement;
+  const payoutsIn = h('input', { type: 'text', class: 'size-in', value: (p0.tournament?.payouts ?? [0.5, 0.3, 0.2]).map((x) => Math.round(x * 100)).join(','), 'aria-label': 'Payouts' }) as HTMLInputElement;
+  const othersIn = h('input', { type: 'text', class: 'size-in', value: (p0.tournament?.others ?? []).join(','), 'aria-label': 'Other stacks' }) as HTMLInputElement;
+  const nums = (t: string) => t.split(/[\s,\/]+/).filter(Boolean).map(Number);
   const turnsIn = h('input', { type: 'number', min: 1, max: 49, step: 1, value: p0.runouts?.turns ?? 5, 'aria-label': 'Turn cards' }) as HTMLInputElement;
   const riversIn = h('input', { type: 'number', min: 1, max: 48, step: 1, value: p0.runouts?.rivers ?? 4, 'aria-label': 'River cards' }) as HTMLInputElement;
   const target = h('input', { type: 'number', min: 0.05, step: 0.05, value: 0.3 });
@@ -39,6 +44,8 @@ export function multiwayPanel(): HTMLElement {
     ranges.forEach((r, i) => r.setText(p.ranges[i])); seats.forEach((s, i) => { s.value = p.positions[i]; });
     bet.value = p.sizes[0][0]; raise.value = p.sizes[0][1];
     if (p.runouts) { turnsIn.value = String(p.runouts.turns); riversIn.value = String(p.runouts.rivers); }
+    icmBox.checked = !!p.tournament;
+    if (p.tournament) { payoutsIn.value = p.tournament.payouts.map((x) => Math.round(x * 100)).join(','); othersIn.value = p.tournament.others.join(','); }
   }
 
   const status = h('div', { class: 'solve-status muted' }, 'Three players, flop, turn or river; stacks may differ (side pots). Flop spots deal only a sample of turn and river cards. A turn spot solves every river card: keep ranges narrow and sizes few (it can take a minute).');
@@ -57,6 +64,12 @@ export function multiwayPanel(): HTMLElement {
       const sz = { bet: parseSizes(bet.value, false), raise: parseSizes(raise.value, true) };
       cfg = { board: board.cards, ranges: ranges.map((r) => r.value) as MultiwayConfig['ranges'], startingPot: Number(pot.value), effectiveStack: Math.min(...stacks.map((s) => Number(s.value))), stacks: stacks.map((s) => Number(s.value)) as [number, number, number], sizes: [sz, sz, sz], raiseCap: Number(cap.value),
         ...(board.cards.length === 3 ? { runouts: { turns: Number(turnsIn.value), rivers: Number(riversIn.value) } } : {}) };
+      if (icmBox.checked) {
+        if (board.cards.length !== 5) throw new Error('ICM 3-way spots are river only: enter 5 board cards');
+        const payouts = nums(payoutsIn.value), others = nums(othersIn.value);
+        if (!payouts.length || payouts.some((x) => !(x > 0)) || others.some((x) => !(x > 0))) throw new Error('Payouts and other stacks must be positive numbers');
+        cfg = { ...cfg, icm: { stacks: [...cfg.stacks!, ...others], payouts, players: [0, 1, 2] } };
+      }
     } catch (e) { return toast((e as Error).message, 'error'); }
     solveBtn.disabled = true; stopBtn.disabled = false;
     session.set(false, null, NaN, undefined, 'solver3');
@@ -68,7 +81,7 @@ export function multiwayPanel(): HTMLElement {
       const res = await solverClient.request<{ iteration: number; exploitabilityPct: number; perPlayer?: number[]; ms: number }>(
         { type: 'solve', maxIter: Number(iters.value), targetPct: Number(target.value) },
         (pr) => { status.textContent = `Iteration ${pr.iteration} · worst player's exploitability ${pr.exploitabilityPct.toFixed(2)}% of pot · ${(pr.ms / 1000).toFixed(1)}s`; });
-      status.textContent = `Done: ${res.iteration} iterations, worst player's exploitability ${res.exploitabilityPct.toFixed(2)}% of pot${cfg.runouts ? ' on the sampled runouts' : ''} (${(res.ms / 1000).toFixed(1)}s).`;
+      status.textContent = `Done: ${res.iteration} iterations, worst player's exploitability ${res.exploitabilityPct.toFixed(2)}% of pot${cfg.runouts ? ' on the sampled runouts' : ''}${cfg.icm ? ', values in $EV chip-equivalents (ICM)' : ''} (${(res.ms / 1000).toFixed(1)}s).`;
       rootStreet = ['Flop', 'Turn', 'River'][cfg.board.length - 3];
       await go([], []);
     } catch (e) {
@@ -143,7 +156,7 @@ export function multiwayPanel(): HTMLElement {
       h('div', { class: 'row wrap' }, field('Example', presetSel), field('Board', board.el), field('Pot', pot), ...seats.map((s, i) => field(`Seat ${i + 1}`, s)), ...stacks.map((s, i) => field(`Stack ${i + 1}`, s, 'bb behind'))),
       h('p', { class: 'note' }, 'Seats and ranges are in action order: first to act, second, last.'),
       h('div', { class: 'ranges3' }, ...ranges.map((r) => r.el)),
-      h('div', { class: 'row wrap' }, field('Bet sizes', bet, '% of pot, all players'), field('Raise sizes', raise, '"3x" of the bet'), field('Raise cap', cap), field('Flop: turn cards', turnsIn, 'sampled'), field('Flop: river cards', riversIn, 'per turn'), field('Max iterations', iters), field('Target exploitability %', target)),
+      h('div', { class: 'row wrap' }, field('Bet sizes', bet, '% of pot, all players'), field('Raise sizes', raise, '"3x" of the bet'), field('Raise cap', cap), h('label', { class: 'check' }, icmBox, ' Tournament (ICM)'), field('Payouts', payoutsIn, 'e.g. 50,30,20'), field('Other stacks', othersIn, 'players not in the hand'), field('Flop: turn cards', turnsIn, 'sampled'), field('Flop: river cards', riversIn, 'per turn'), field('Max iterations', iters), field('Target exploitability %', target)),
       h('div', { class: 'row' }, solveBtn, stopBtn), status),
     h('div', { class: 'panel' }, browser));
 }
