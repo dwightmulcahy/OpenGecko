@@ -354,7 +354,7 @@ test('tournament postflop: an ICM river drill grades on prize equity', async ({ 
   await page.goto('/');
   await page.getByRole('button', { name: 'Random', exact: true }).click();
   await page.getByLabel('Drill').selectOption('postflop');
-  await page.getByRole('button', { name: /final-table bubble/ }).click();
+  await page.getByRole('button', { name: /final-table bubble · BTN vs BB, ICM/ }).click();
   await expect(page.locator('.q-title').first()).toContainText('ICM', { timeout: 60_000 });
   await expect(page.locator('.q-scenario, .drill').first()).toContainText('payouts 40/27/19/14');
   await page.locator('.drill .act:enabled').first().click();
@@ -459,4 +459,18 @@ test('solver tab: a 3-way flop solves on sampled runouts and deals a sampled tur
   await expect(page.locator('.multiway .card-picker button:enabled')).toHaveCount(5);
   await page.locator('.multiway .card-picker button:enabled').first().click();
   await expect(page.locator('.multiway .board .card')).toHaveCount(4);
+});
+
+test('3-way ICM river drill grades in $EV and records a tournament decision', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Random', exact: true }).click();
+  await page.getByLabel('Drill').selectOption('postflop');
+  await page.getByRole('button', { name: /final-table bubble \(ICM\)/ }).click();
+  await expect(page.locator('.q-title').first()).toContainText('ICM, payouts 50/30/20 · others 30 bb', { timeout: 90_000 });
+  await page.locator('.drill .act:enabled').first().click();
+  await expect(page.locator('.q-result')).toContainText('$EV loss');
+  const d = await page.evaluate(() => JSON.parse(localStorage.getItem('opengecko.learning.v1')).decisions.at(-1));
+  expect(d.spot.format).toBe('tournament');
+  expect(d.spot.spotGroup).toBe('3-way');
 });

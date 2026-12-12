@@ -266,3 +266,46 @@ describe('3-way flop (issue #52)', () => {
     expect(r.exploitabilityPct).toBeLessThan(1);
   }, 120_000);
 });
+
+describe('3-way ICM (issue #61)', () => {
+  const R = ['AK,KQs,99,A5s,QJs,T9s', 'KQ,KJs,A9s,T9s,JTs,99', 'AK,AQs,T9s,J9s,98s,55'];
+  it('winner-take-all payouts reproduce chip EV', () => {
+    const base: Partial<MultiwayConfig> = { startingPot: 6, effectiveStack: 30, sizes: [sz('50,allin'), sz('50,allin'), sz('50,allin')], raiseCap: 1 };
+    const chip = new MultiwaySolver(cfg('Ks9d5c3h2s', R[0], R[1], R[2], base));
+    const icm = new MultiwaySolver(cfg('Ks9d5c3h2s', R[0], R[1], R[2], { ...base, icm: { stacks: [30, 30, 30], payouts: [1], players: [0, 1, 2] } }));
+    for (let i = 0; i < 20; i++) { chip.step(); icm.step(); }
+    const a = chip.rootValues(), b = icm.rootValues();
+    for (let q = 0; q < 3; q++) expect(b[q]).toBeCloseTo(a[q], 3);
+  });
+  it('matches Malmuth–Harville by hand with a side pot and a fourth player out of the hand', async () => {
+    const { icm } = await import('../../src/engine/icm');
+    // table: P0 20 behind, P1 50, P2 50, a fourth player with 30; pot 6 (2 each); payouts 50/30/20
+    const s = new MultiwaySolver(cfg('Ks9d5c3h2s', R[0], R[1], R[2], { startingPot: 6, effectiveStack: 50, sizes: [sz('allin'), sz('allin'), sz('allin')], raiseCap: 1,
+      icm: { stacks: [20, 50, 50, 30], payouts: [50, 30, 20], players: [0, 1, 2] } }));
+    const before = icm([22, 52, 52, 30], [50, 30, 20]), scale = 156 / 100;
+    // P0 all-in (22 in), P1 and P2 call and then put in 40 more each: main pot 66, side pot 40
+    const inv: [number, number, number] = [22, 42, 42];
+    // P0 best, P2 second: P0 takes 66, P2 the side pot 40
+    let st = [66, 52 - 42 + 0, 52 - 42 + 40, 30];
+    let eq = icm(st, [50, 30, 20]);
+    let got = s.icmOutcome(0b111, inv, [3, 1, 2]);
+    for (let q = 0; q < 3; q++) expect(got[q]).toBeCloseTo((eq[q] - before[q]) * scale, 6);
+    // P1 and P2 tie for best: they split both pots; P0 busts
+    st = [0, 10 + 53, 10 + 53, 30];
+    eq = icm(st, [50, 30, 20]);
+    got = s.icmOutcome(0b111, inv, [1, 2, 2]);
+    for (let q = 0; q < 3; q++) expect(got[q]).toBeCloseTo((eq[q] - before[q]) * scale, 6);
+    // P2 folded after 2 in: P0 vs P1 for 22+22+2 main, P1 gets 20 back uncalled
+    got = s.icmOutcome(0b011, [22, 42, 2], [1, 2, 0]);
+    st = [0, 52 - 42 + 46 + 20, 50, 30];
+    eq = icm(st, [50, 30, 20]);
+    for (let q = 0; q < 3; q++) expect(got[q]).toBeCloseTo((eq[q] - before[q]) * scale, 6);
+  });
+  it('converges under ICM (per player) and refuses non-river boards', () => {
+    const t = { stacks: [25, 12, 40, 18], payouts: [50, 30, 20], players: [0, 1, 2] as [number, number, number] };
+    const s = new MultiwaySolver(cfg('Ks9d5c3h2s', R[0], R[1], R[2], { startingPot: 6, effectiveStack: 40, sizes: [sz('50,allin'), sz('50,allin'), sz('50,allin')], raiseCap: 1, icm: t }));
+    const r = s.solve(300, 0.5);
+    expect(r.exploitabilityPct).toBeLessThan(0.5);
+    expect(() => new MultiwaySolver(cfg('Ks9d5c3h', R[0], R[1], R[2], { icm: t }))).toThrow(/river only/);
+  }, 60_000);
+});

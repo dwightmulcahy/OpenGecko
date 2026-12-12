@@ -825,16 +825,17 @@ export function trainerView(): HTMLElement {
       const loss = Number.isFinite(maxEV) && Number.isFinite(options[i].ev) ? Math.max(0, maxEV - options[i].ev) : 0;
       const lossPct = (100 * loss) / v.pot;
       const fam = [...postflopFamily(st.toLowerCase(), seats[hero], line, v.board), '3way'];
+      const icmText = cfg.icm ? icm3Summary(cfg) : '';
       const d = capture(() => ({
         kind: 'postflop', sessionId, mode: trainingMode(), selection: selection(), ...variationFields(), key: `3w:${cardsToString(cfg.board)}:${path.join('.')}:${hero}:${k}`, family: fam,
         actions: actionsOf(options), chosen: i, normPot: v.pot,
-        spot: { heroPos: seats[hero], villainPos: villains.map((q) => seats[q]).join('+'), players: popcount3(v.live), effStackBb: Math.min(...stacksOf(cfg)), potBb: v.pot, board: [...v.board], line: [...line],
+        spot: { format: cfg.icm ? 'tournament' : 'cash', heroPos: seats[hero], villainPos: villains.map((q) => seats[q]).join('+'), players: popcount3(v.live), effStackBb: Math.min(...stacksOf(cfg)), potBb: v.pot, board: [...v.board], line: [...line],
           facingBb: facing, heroCards, handClass: heroClass, spotGroup: '3-way' },
         decisionMs: decisionMs(), priorEncounters: encountersOf(`postflop:${fam.join(':')}`),
         solver: { engine: 'dcfr-3way', version: '1', configHash: configHash({ board: cfg.board, pot: cfg.startingPot }), exploitabilityPct: ctx.expl },
       }));
       const grade = d?.legacyGrade ?? gradeOf(options[i].freq, Math.max(...options.map((o) => o.freq)), lossPct);
-      record({ t: Date.now(), mode: 'postflop', category: `3-way · ${st} · ${seats[hero]} · ${facing ? 'facing a bet' : 'checked to / first in'}`, grade, evLoss: lossPct, street: st, position: seats[hero], potType: ctx.potType === '3-bet pot' ? '3-bet pot' : 'Single-raised pot' }, d?.grade === 'unscorable');
+      record({ t: Date.now(), mode: 'postflop', category: `${cfg.icm ? 'ICM · ' : ''}3-way · ${st} · ${seats[hero]} · ${facing ? 'facing a bet' : 'checked to / first in'}`, grade, evLoss: lossPct, street: st, position: seats[hero], potType: ctx.potType === '3-bet pot' ? '3-bet pot' : 'Single-raised pot' }, d?.grade === 'unscorable');
       const explain = (async () => {
         const lines: string[] = [];
         try {
@@ -851,9 +852,15 @@ export function trainerView(): HTMLElement {
       if (hand) hand.decisions.push({ grade, loss });
       const done = ctx.onDone;
       showResult({ grade, label: d?.grade ? GRADE_LABEL[d.grade] : undefined, decisionId: d?.id, options, chosen: i, review: false, explain, street: st, position: seats[hero],
-        note: `EV loss: ${fmt(loss, 2)} bb (${fmt(lossPct, 2)}% of pot) · 3-way`, next: done ? { label: 'Continue hand', run: () => done(i) } : { label: 'Next hand', run: next } });
+        note: cfg.icm ? `$EV loss: ${fmt(loss, 2)} chip-equivalents (${fmt(lossPct, 2)}% of pot) · 3-way · ${icmText}` : `EV loss: ${fmt(loss, 2)} bb (${fmt(lossPct, 2)}% of pot) · 3-way`,
+        ...(cfg.icm ? { evLabel: '$EV Δ (chip-equiv.)' } : {}), next: done ? { label: 'Continue hand', run: () => done(i) } : { label: 'Next hand', run: next } });
     };
-    renderQuestion(`${st} · 3-way · you are ${seats[hero]} · pot ${fmt(v.pot, 2)} bb`, line.length ? line.join(' → ') : `Start of the ${st.toLowerCase()}.`, table, options, answer, false, undefined, [], null);
+    renderQuestion(`${st} · 3-way${cfg.icm ? ` · ICM, ${icm3Summary(cfg)}` : ''} · you are ${seats[hero]} · pot ${fmt(v.pot, 2)} bb`, line.length ? line.join(' → ') : `Start of the ${st.toLowerCase()}.`, table, options, answer, false, undefined, [], null);
+  }
+  /** "payouts 50/30/20 · others 30 bb" for a 3-way tournament tree. */
+  function icm3Summary(cfg: MultiwayConfig): string {
+    const t = cfg.icm!, total = t.payouts.reduce((a, b) => a + b, 0), others = t.stacks.filter((_, i) => !t.players.includes(i));
+    return `payouts ${t.payouts.map((x) => Math.round((100 * x) / total)).join('/')}${others.length ? ` · others ${others.join('/')} bb` : ''}`;
   }
   const STREET3: Record<number, 'Flop' | 'Turn' | 'River'> = { 3: 'Flop', 4: 'Turn', 5: 'River' };
   const popcount3 = (m: number) => (m & 1) + ((m >> 1) & 1) + ((m >> 2) & 1);

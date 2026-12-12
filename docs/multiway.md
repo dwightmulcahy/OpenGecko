@@ -53,7 +53,22 @@ A full 3-way flop tree (every turn, then every river) is far too big. Flop spots
 - **Tests:** payoffs match a chip-by-chip brute force for every live set with investments 10/25/40. Unit tests cover pot layers, the short stack's tree (all-in caps, isolation raises, no raise when only all-in players remain), chip conservation and convergence.
 - **App:** the Solver tab has a stack input per seat. The trainer has a preset with a short-stacked BB (12.5 bb behind) and shows each seat's own stack. Full hands pay out the main and side pots separately and say who gets uncalled chips back.
 
-ICM payoffs for 3-way spots are not implemented.
+## ICM (tournament $EV) payoffs (issue #61)
+
+`MultiwayConfig.icm = { stacks, payouts, players }` lists every stack at the table (bb behind), the payouts, and the table seats of the three players in action order. The players' stacks behind come from it. Values become Malmuth–Harville equity changes in chip-equivalents (scale = total chips / total payouts), like the heads-up ICM solver (`docs/icm-postflop.md`).
+
+- **Why not the sweep:** under ICM a player's payoff depends on who wins each pot, even after folding. The strength sweep can't tell which opponent wins when the hero loses. ICM spots therefore keep the card-compatible hand triples, each with its ranking class (the signs of s0−s1, s0−s2, s1−s2: 27 classes). Each terminal gets a 27 × 3 table of ICM payoffs: final stacks after paying every pot (side pots included) to the best eligible hand, split on ties.
+- **Scope:** river only, because the triple count would grow with every runout. On the preset (126k triples) 100 iterations take about 5.6 s, against about 0.5 s for chip EV.
+- **Exploitability** is measured per player (best response − current), because ICM is not zero-sum.
+- **Tests:**
+  - winner-take-all payouts reproduce chip EV;
+  - a hand-computed spot with 4 players left (3 in the hand), payouts 50/30/20 and a side pot matches Malmuth–Harville for three outcomes (outright win with a side pot, a split that busts the short stack, a fold with uncalled chips);
+  - per-player convergence below 0.5%.
+- **App:**
+  - Solver tab: a "Tournament (ICM)" checkbox, payouts and other players' stacks.
+  - Trainer preset "River · 3-way · final-table bubble (ICM)": 4 left, 3 paid, BB short.
+  - Decisions are recorded as `tournament`, with the category "ICM · 3-way …" and grading in $EV loss.
+  - Background review solves use cash presets only.
 
 ## What "solved" means
 

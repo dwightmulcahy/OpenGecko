@@ -76,6 +76,8 @@ export interface MultiwayPreset {
   potType?: '3-bet pot';
   /** Stacks behind per player in action order when they differ (issue #51). */
   stacks?: [number, number, number];
+  /** Tournament (ICM) spot (issue #61): stacks of the players not in the hand, and the payouts. */
+  tournament?: { others: number[]; payouts: number[] };
   /** Flop spots: sampled turn and river cards (issue #52). */
   runouts?: { turns: number; rivers: number; seed?: number };
   /** Target exploitability (% of pot) for the trainer's solve; default 0.3. */
@@ -114,6 +116,12 @@ export const MULTIWAY_PRESETS = (): MultiwayPreset[] => [
     positions: ['SB', 'BB', 'BTN'], sizes: [['50', ''], ['50', ''], ['50', '']], cap: 0, target: 1, runouts: { turns: 5, rivers: 4, seed: 1 },
   },
   {
+    name: 'River · 3-way · final-table bubble (ICM)', board: 'Ks9d5c3h2s', pot: 7.5, stack: 35, stacks: [22.5, 12.5, 35],
+    ranges: ['88-55,A5s-A3s,KTs,QTs,JTs,T9s,98s,87s', '99-66,A9s-A6s,K9s,Q9s,J9s,T8s,97s,76s', 'TT-77,AJs-ATs,KQs,KJs,QJs,AJo,KQo'],
+    positions: ['SB', 'BB', 'BTN'], sizes: [['50,allin', 'allin'], ['50,allin', 'allin'], ['50,allin', 'allin']], cap: 1,
+    tournament: { others: [30], payouts: [0.5, 0.3, 0.2] },
+  },
+  {
     name: 'River · 3-way · paired monotone board', board: 'Qh9h5h5c2d', pot: 7.5, stack: 97.5,
     ranges: ['88-55,A5s-A3s,KTs,QTs,JTs,T9s,98s,87s', '99-66,A9s-A6s,K9s,Q9s,J9s,T8s,97s,76s', 'TT-77,AJs-ATs,KQs,KJs,QJs,AJo,KQo'],
     positions: ['SB', 'BB', 'BTN'], sizes: [['50', '3x'], ['50', '3x'], ['50', '3x']], cap: 1,
@@ -123,6 +131,7 @@ export const MULTIWAY_PRESETS = (): MultiwayPreset[] => [
 export function multiwayConfig(p: MultiwayPreset, board = p.board): MultiwayConfig {
   return {
     board: parseCards(board), ranges: p.ranges.map((r) => parseRange(r)) as MultiwayConfig['ranges'], startingPot: p.pot, effectiveStack: p.stack, ...(p.stacks ? { stacks: p.stacks } : {}), ...(p.runouts ? { runouts: p.runouts } : {}),
+    ...(p.tournament ? { icm: { stacks: [...(p.stacks ?? [p.stack, p.stack, p.stack]), ...p.tournament.others], payouts: p.tournament.payouts, players: [0, 1, 2] as [number, number, number] } } : {}),
     sizes: p.sizes.map(([b, r]) => ({ bet: parseSizes(b, false), raise: parseSizes(r, true) })) as MultiwayConfig['sizes'], raiseCap: p.cap,
   };
 }

@@ -13,6 +13,7 @@
  */
 import { COMBO_C1, COMBO_C2, NUM_COMBOS } from './cards';
 import { evaluate } from './evaluator';
+import { icm as icmEquity } from './icm';
 import type { Range } from './range';
 import type { Action, BetSize } from './solver';
 
@@ -30,6 +31,12 @@ export interface MultiwayConfig {
    * chosen at random with `seed` (default: every card; a flop tree without sampling is far too big).
    */
   runouts?: { turns: number; rivers: number; seed?: number };
+  /**
+   * Tournament payoffs (issue #61): every stack at the table (bb behind), the payouts, and which table
+   * seats are the three players in action order. Values become ICM equity changes in chip-equivalents.
+   * The three players' stacks behind come from here. River spots only.
+   */
+  icm?: { stacks: number[]; payouts: number[]; players: [number, number, number] };
   /** Each player's stack behind, in action order (issue #51); overrides `effectiveStack`. */
   stacks?: [number, number, number];
   /** Per player, in action order. */
@@ -120,6 +127,13 @@ export class MultiwaySolver {
     if (new Set(cfg.board).size !== cfg.board.length) throw new Error('Duplicate board cards');
     if (!(cfg.startingPot > 0) || !(cfg.effectiveStack >= 0)) throw new Error('Bad pot or stack');
     if (cfg.stacks && (cfg.stacks.length !== 3 || cfg.stacks.some((x) => !(x > 0)))) throw new Error('Each stack must be positive');
+    if (cfg.icm) {
+      const { stacks, payouts, players } = cfg.icm;
+      if (cfg.board.length !== 5) throw new Error('ICM 3-way spots are river only');
+      if (new Set(players).size !== 3 || players.some((i) => !(stacks[i] > 0)) || stacks.some((x) => !(x >= 0)) || !payouts.length) throw new Error('Bad ICM context');
+      // the three players' stacks behind come from the table
+      cfg = { ...cfg, stacks: players.map((i) => stacks[i]) as [number, number, number] };
+    }
     this.cfg = cfg;
     for (let p = 0; p < 3; p++) {
       const ks: number[] = [];
@@ -146,7 +160,93 @@ export class MultiwaySolver {
     this.tripleCount = Math.round(cnt.reduce((a, b) => a + b, 0));
     if (!this.tripleCount) throw new Error('No card-compatible hand combinations');
     const third = cfg.startingPot / 3;
+    if (cfg.icm) this.initIcm(third);
     this.root = this.build(0, [0, 0, 0], [third, third, third], 0b111, 0b111, 0, stacksOf(cfg), 0);
+  }
+
+  // ---------------------------------------------------------------- ICM (issue #61)
+  /**
+   * Under ICM a player's payoff depends on who wins each pot, even after folding, and the strength sweep
+   * can't tell which opponent wins when the hero loses. ICM spots (river only) therefore keep the
+   * card-compatible hand triples with each triple's ranking class (signs of s0−s1, s0−s2, s1−s2),
+   * and value terminals per triple from a 27 × 3 payoff table per terminal.
+   */
+  private tri: [Int32Array, Int32Array, Int32Array] | null = null;
+  private triCls: Uint8Array | null = null;
+  private icmBase: number[] = [];
+  private icmScale = 1;
+  private icmBefore: number[] = [];
+  private readonly icmTables = new WeakMap<TerminalNode, Float64Array>();
+
+  private initIcm(third: number) {
+    const { stacks, payouts, players } = this.cfg.icm!;
+    // chips each of the three had before putting in the starting pot
+    this.icmBase = stacks.slice();
+    for (const i of players) this.icmBase[i] += third;
+    this.icmScale = this.icmBase.reduce((a, b) => a + b, 0) / payouts.reduce((a, b) => a + b, 0);
+    this.icmBefore = icmEquity(this.icmBase, payouts);
+    const H = this.hands, st = this.rankedAt(0).strength, t: number[][] = [[], [], []], cls: number[] = [];
+    const sg = (x: number) => (x < 0 ? 0 : x === 0 ? 1 : 2);
+    for (let a = 0; a < H[0].length; a++) {
+      const ka = H[0][a], a1 = COMBO_C1[ka], a2 = COMBO_C2[ka];
+      for (let b = 0; b < H[1].length; b++) {
+        const kb = H[1][b], b1 = COMBO_C1[kb], b2 = COMBO_C2[kb];
+        if (b1 === a1 || b1 === a2 || b2 === a1 || b2 === a2) continue;
+        for (let c = 0; c < H[2].length; c++) {
+          const kc = H[2][c], c1 = COMBO_C1[kc], c2 = COMBO_C2[kc];
+          if (c1 === a1 || c1 === a2 || c2 === a1 || c2 === a2 || c1 === b1 || c1 === b2 || c2 === b1 || c2 === b2) continue;
+          t[0].push(a); t[1].push(b); t[2].push(c);
+          cls.push(sg(st[0][a] - st[1][b]) * 9 + sg(st[0][a] - st[2][c]) * 3 + sg(st[1][b] - st[2][c]));
+        }
+      }
+    }
+    this.tri = t.map((x) => Int32Array.from(x)) as [Int32Array, Int32Array, Int32Array];
+    this.triCls = Uint8Array.from(cls);
+  }
+
+  /** ICM equity change (chip-equivalents) of each player for every ranking class at a terminal. */
+  private icmTable(node: TerminalNode): Float64Array {
+    let tab = this.icmTables.get(node);
+    if (tab) return tab;
+    tab = new Float64Array(27 * 3);
+    const { payouts, players } = this.cfg.icm!;
+    const pots = node.layers ?? sidePots(node.live, node.invested);
+    for (let c = 0; c < 27; c++) {
+      const s01 = Math.floor(c / 9) - 1, s02 = (Math.floor(c / 3) % 3) - 1, s12 = (c % 3) - 1;
+      // beats(a, b) > 0 when a's hand is stronger
+      const cmp = (a: number, b: number) => (a === b ? 0 : a < b ? [[0, s01, s02], [0, 0, s12]][a][b] : -[[0, s01, s02], [0, 0, s12]][b][a]);
+      const st = this.icmBase.slice();
+      for (let q = 0; q < 3; q++) st[players[q]] -= node.invested[q];
+      for (const pt of pots) {
+        const elig = [0, 1, 2].filter((q) => pt.mask & (1 << q));
+        const ws = elig.filter((q) => elig.every((o) => cmp(q, o) >= 0));
+        for (const q of ws.length ? ws : elig) st[players[q]] += pt.amount / (ws.length || elig.length);
+      }
+      const eq = icmEquity(st, payouts);
+      for (let q = 0; q < 3; q++) tab[c * 3 + q] = (eq[players[q]] - this.icmBefore[players[q]]) * this.icmScale;
+    }
+    this.icmTables.set(node, tab);
+    return tab;
+  }
+
+  /** ICM equity change of each player at a terminal given the three hand strengths (tests and UI). */
+  icmOutcome(live: number, invested: [number, number, number], strength: [number, number, number]): number[] {
+    const sg = (x: number) => (x < 0 ? 0 : x === 0 ? 1 : 2);
+    const c = sg(strength[0] - strength[1]) * 9 + sg(strength[0] - strength[2]) * 3 + sg(strength[1] - strength[2]);
+    const node: TerminalNode = { t: K.Terminal, live, invested, pot: invested[0] + invested[1] + invested[2], card: 0, layers: sidePots(live, invested) };
+    const tab = this.icmTable(node);
+    return [tab[c * 3], tab[c * 3 + 1], tab[c * 3 + 2]];
+  }
+
+  private icmTerminal(node: TerminalNode, p: number, reach: Float32Array[], out: Float32Array) {
+    const tri = this.tri!, cls = this.triCls!, tab = this.icmTable(node), acc = this.acc;
+    const o1 = (p + 1) % 3, o2 = (p + 2) % 3, tp = tri[p], t1 = tri[o1], t2 = tri[o2], ra = reach[o1], rb = reach[o2];
+    acc.fill(0, 0, this.hands[p].length);
+    for (let i = 0; i < tp.length; i++) {
+      const w = ra[t1[i]] * rb[t2[i]];
+      if (w > 0) acc[tp[i]] += w * tab[cls[i] * 3 + p];
+    }
+    for (let h = 0; h < this.hands[p].length; h++) out[h] += acc[h];
   }
 
   /** Cards dealt after the configured board, per deal id (0 = none). */
@@ -289,7 +389,7 @@ export class MultiwaySolver {
 
   /** Bytes for regrets + cumulative strategy. */
   memoryEstimate(): number {
-    let bytes = 0;
+    let bytes = this.tri ? this.tri[0].length * 13 : 0; // ICM: hand triples (3 × Int32) and their ranking class
     const walk = (n: Node) => { if (n.t === K.Chance) n.children.forEach(walk); if (n.t !== K.Action) return; bytes += 8 * n.actions.length * this.hands[n.player].length; n.children.forEach(walk); };
     walk(this.root);
     return bytes;
@@ -313,6 +413,7 @@ export class MultiwaySolver {
    * (j, k) of reach_o1[j] × reach_o2[k] × p's net chips (share of the pot if p wins − p's investment).
    */
   private terminalValues(node: TerminalNode, p: number, reach: Float32Array[], out: Float32Array) {
+    if (this.tri && node.layers) return this.icmTerminal(node, p, reach, out); // tree terminals only (helper terminals count reach)
     const o1 = (p + 1) % 3, o2 = (p + 2) % 3, ra = reach[o1], rb = reach[o2];
     const H = this.hands, n = H[p].length, inv = node.invested[p], pot = node.pot;
     const [F1, F2, A1, L1, A2, L2] = this.sets, [FF, AA, LA, AL, LL] = this.pairs;
