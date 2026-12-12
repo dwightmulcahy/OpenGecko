@@ -75,3 +75,12 @@ Families tagged `3way` (`postflop:river:<seat>:<line>:<texture>:3way`) are pre-s
 - `planRiver3Jobs` picks scheduled 3-way families with nothing cached (due first). The background solver picks a 3-way preset that seats the hero, deals a new river with the family's texture, solves it (`build3`, same `bgIterations` / `bgTargetPct`, same exploitability gate and cool-down) and snapshots **every** decision in the tree (a river tree has a few dozen nodes), each stored under its own family with `players: 3` and the preset index.
 - A due 3-way review is served from the cache (`serveCached3`) as a `near` variation with no solve; with nothing cached it falls back to the loaded tree or the spot picker.
 - When turn and 3-way jobs are both waiting, the due one goes first; turn wins ties.
+
+### Turn and flop (issue #62)
+
+`planThreeWayJobs` plans 3-way families on the streets listed in `variation.bg3wayStreets` (default `['river', 'turn']`; add `'flop'` to opt in).
+
+- Turn and flop jobs use the preset's first bet size with no raises. Flops use 5 × 4 sampled runouts with a random seed.
+- Only the first street's decisions are stored, up to `variation.bg3wayMaxDecisions` (40), so the cache never holds per-runout snapshots.
+- They follow the same rules as other background jobs: they start only while the tab is visible and no foreground solve is running, one job at a time, in the background worker. A foreground solve stops them, and since #62 a stopped job isn't counted as a failure, so it's retried at the next idle tick instead of after the 30-minute cool-down.
+- Review mode offers postflop entries for the earliest street with a scheduled 3-way family, so a due turn or flop review can be served from the cache.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MemoryStore, addWithCap, chooseCached, evictionPlan, isThreeWayFamily, planRiver3Jobs, planTurnJobs, sizeOf, type CachedDecision } from '../../../src/learning/varcache';
+import { MemoryStore, addWithCap, chooseCached, evictionPlan, isThreeWayFamily, planThreeWayJobs, planTurnJobs, sizeOf, type CachedDecision } from '../../../src/learning/varcache';
 
 let n = 0;
 const entry = (familyKey: string, bytes: number, lastUsed: number, extra: Partial<CachedDecision> = {}): CachedDecision => ({
@@ -46,11 +46,24 @@ describe('variation cache', () => {
     ];
     expect(isThreeWayFamily(items[0].familyKey)).toBe(true);
     expect(isThreeWayFamily(items[1].familyKey)).toBe(false);
-    expect(planRiver3Jobs(items, new Set(), new Set())).toEqual([
-      { familyKey: 'postflop:river:BTN:Check-Bet:Q-2:3way', texture: 'Q-2', seat: 'BTN' },
-      { familyKey: 'postflop:river:SB:start:K-2c:3way', texture: 'K-2c', seat: 'SB' },
+    expect(planThreeWayJobs(items, new Set(), new Set())).toEqual([
+      { familyKey: 'postflop:river:BTN:Check-Bet:Q-2:3way', texture: 'Q-2', seat: 'BTN', street: 'river' },
+      { familyKey: 'postflop:river:SB:start:K-2c:3way', texture: 'K-2c', seat: 'SB', street: 'river' },
     ]);
-    expect(planRiver3Jobs(items, new Set(['postflop:river:SB:start:K-2c:3way']), new Set(['postflop:river:BTN:Check-Bet:Q-2:3way']))).toEqual([]);
+    expect(planThreeWayJobs(items, new Set(['postflop:river:SB:start:K-2c:3way']), new Set(['postflop:river:BTN:Check-Bet:Q-2:3way']))).toEqual([]);
+  });
+  it('plans 3-way turn and flop jobs only for enabled streets (issue #62)', () => {
+    const items = [
+      { familyKey: 'postflop:flop:BB:start:K-r:3way', due: true },
+      { familyKey: 'postflop:turn:SB:start:K-2c:3way', due: false },
+      { familyKey: 'postflop:river:BTN:start:Q-2:3way', due: false },
+    ];
+    // default: river and turn; due first is the flop, which is off
+    expect(planThreeWayJobs(items, new Set(), new Set()).map((j) => j.street)).toEqual(['turn', 'river']);
+    expect(planThreeWayJobs(items, new Set(), new Set(), 3, ['flop', 'turn', 'river']).map((j) => j.street)).toEqual(['flop', 'turn', 'river']);
+    expect(planThreeWayJobs(items, new Set(), new Set(), 3, ['river']).map((j) => j.familyKey)).toEqual(['postflop:river:BTN:start:Q-2:3way']);
+    // cool-down / in flight are skipped like any other job
+    expect(planThreeWayJobs(items, new Set(), new Set(['postflop:turn:SB:start:K-2c:3way'])).map((j) => j.street)).toEqual(['river']);
   });
   it('serves only cached decisions, least used first, never an excluded key', () => {
     const a = entry('f', 1, 5, { uses: 2 }), b = entry('f', 1, 9, { uses: 0 }), c = entry('f', 1, 1, { uses: 0 });

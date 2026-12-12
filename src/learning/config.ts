@@ -68,6 +68,10 @@ export interface VariationConfig {
   bgTargetPct: number;
   bgPollMs: number;
   bgQueue: number;
+  /** Streets whose 3-way reviews are solved in the background (issue #62): turn and flop trees take tens of seconds. */
+  bg3wayStreets: ('flop' | 'turn' | 'river')[];
+  /** Most decisions stored from one background 3-way turn/flop solve (first street only). */
+  bg3wayMaxDecisions: number;
 }
 
 export type Bucket = 'weak' | 'partial' | 'new' | 'mastered' | 'challenge';
@@ -221,7 +225,7 @@ export const DEFAULTS: LearningConfig = {
     temperature: 0.35, maxConceptShare: 0.25, window: 20, maxRun: 2, noRepeatKey: 50, noRepeatFamily: 8, starveAfter: 40,
     coverageBonus: 0.1, mixCorrection: 10, recent: 20, weakMastery: 40, masteredAbove: 80, newConfidence: 0.4, adaptRate: 0.3,
   },
-  variation: { shares: { exact: 0.1, near: 0.4, concept: 0.35, contrast: 0.15 }, maxTries: 8, minSpr: 0.5, cacheBytes: 200e6, bgIterations: 400, bgTargetPct: 1, bgPollMs: 10_000, bgQueue: 3 },
+  variation: { shares: { exact: 0.1, near: 0.4, concept: 0.35, contrast: 0.15 }, maxTries: 8, minSpr: 0.5, cacheBytes: 200e6, bgIterations: 400, bgTargetPct: 1, bgPollMs: 10_000, bgQueue: 3, bg3wayStreets: ['river', 'turn'], bg3wayMaxDecisions: 40 },
   assessment: { heldOutShare: 0.15, poolVersion: 'v1', size: 30, everyDays: 7, everyDecisions: 300, baselineAfter: 20, gapWarning: 0.15, minSamples: 8, bootstrap: 1000 },
   adaptive: { enabled: true },
   feedback: { detail: 'standard', confidencePrompt: true, predictExplainRate: 1 / 6, whyMargin: 0.1, hints: true },
