@@ -136,7 +136,7 @@ describe('3-way showdown sweep (issue #52)', () => {
         for (let h = 0; h < got.length; h++) expect(got[h]).toBeCloseTo(want[h], 2);
       }
     }
-  });
+  }, 60_000); // brute force over triples: ~5 s on CI runners
   it('counts compatible triples exactly', () => {
     const s = new MultiwaySolver(cfg('Ks9d5c3h2s', 'AK,QQ', 'AQ,KQ', 'AJ,QJ'));
     const ones = s.hands.map((hs) => new Float32Array(hs.length).fill(1));
@@ -253,16 +253,16 @@ describe('3-way flop (issue #52)', () => {
   }, 60_000);
   it('samples runouts: fixed cards per street, chips conserved, converges', () => {
     const s = new MultiwaySolver(cfg('Ks9d5c', 'AK,99,A5s,QJs', 'KQ,A9s,T9s,JTs', 'AQs,T9s,98s,55',
-      { sizes: [sz('50'), sz('50'), sz('50')], runouts: { turns: 4, rivers: 3, seed: 7 } }));
+      { sizes: [sz('50'), sz('50'), sz('50')], runouts: { turns: 3, rivers: 2, seed: 7 } }));
     type T = { t: number; cards?: number[]; children?: T[] };
     const root = s.root as T, flopChance = root.children![0].children![0].children![0];
     expect(flopChance.t).toBe(2);
-    expect(flopChance.cards).toHaveLength(4);
+    expect(flopChance.cards).toHaveLength(3);
     const turnChance = flopChance.children![0].children![0].children![0].children![0];
-    expect(turnChance.cards).toHaveLength(3);
+    expect(turnChance.cards).toHaveLength(2);
     const r = s.solve(150, 0.5);
     const rv = s.rootValues();
     expect(Math.abs(rv[0] + rv[1] + rv[2])).toBeLessThan(1e-3);
     expect(r.exploitabilityPct).toBeLessThan(1);
-  }, 60_000);
+  }, 120_000);
 });

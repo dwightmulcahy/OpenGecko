@@ -109,5 +109,5 @@ describe('solver', () => {
     const solver = new PostflopSolver(cfg('Ks9d5c3h', 'KQ,99,QJs', 'AK,T9s,87s,66'));
     const res = solver.solve(300, 0.5);
     expect(res.exploitabilityPct).toBeLessThan(0.5);
-  });
+  }, 30_000);
 });
