@@ -364,3 +364,24 @@ dialog.about .about-actions button.primary { color: var(--accent-ink); }
 .compare .cmp tr.flag td { background: rgba(255,197,61,.12); }
 .compare .cmp-label { min-width: 0; flex: 1 1 160px; }
 .q-board { display: flex; justify-content: center; gap: 6px; margin-top: 10px; }
+
+/* Live advisor panel: built to sit in a narrow window beside the poker client */
+.view.live { max-width: 560px; }
+.live-banner { margin-bottom: 8px; }
+.live-seats { width: 100%; border-collapse: collapse; font-size: 13px; }
+.live-seats th, .live-seats td { padding: 3px 6px; text-align: left; border-bottom: 1px solid var(--line, #2a3340); }
+.live-seats input[type='text'] { width: 100%; }
+.live-seats tr.acting { background: rgba(138, 201, 38, 0.15); }
+.live-seats tr.folded { opacity: 0.45; }
+.live-seats tr.me td:nth-child(3) { font-weight: 700; }
+.live-seats.stats td { white-space: nowrap; }
+.live .num { width: 80px; }
+.live .cards-in { width: 110px; font-family: ui-monospace, monospace; }
+.live-act { margin: 10px 0; padding: 8px; border-radius: 8px; border: 1px solid var(--line, #2a3340); }
+.live-act.hero { border-color: #8ac926; }
+.live-act .to-act, .live-showdown .to-act, .live-done .to-act { font-weight: 600; margin-bottom: 6px; }
+.live-advice { margin: 10px 0; padding: 10px; border-radius: 8px; background: rgba(255, 255, 255, 0.04); }
+.live-advice .best { font-size: 22px; font-weight: 700; margin-bottom: 6px; }
+.live-advice tr.top td { font-weight: 700; }
+.live-advice .exploit { margin: 6px 0; font-size: 13px; }
+.live-head .board { display: inline-flex; gap: 3px; }

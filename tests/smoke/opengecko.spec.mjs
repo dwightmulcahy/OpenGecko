@@ -474,3 +474,43 @@ test('3-way ICM river drill grades in $EV and records a tournament decision', as
   expect(d.spot.format).toBe('tournament');
   expect(d.spot.spotGroup).toBe('3-way');
 });
+
+test('live panel: manual hand entry, advice on the hero turn, tracking and pseudonymous export', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto('/#live');
+  await page.locator('.live-setup select').first().selectOption('3');
+  await page.getByLabel('Seat 2 name').fill('Alice'); await page.getByLabel('Seat 2 name').press('Tab');
+  await page.getByLabel('Seat 3 name').fill('Bob'); await page.getByLabel('Seat 3 name').press('Tab');
+  await page.getByLabel('Alice consented').check();
+  for (const n of [1, 2, 3]) { await page.getByLabel(`Seat ${n} stack`).fill('200'); await page.getByLabel(`Seat ${n} stack`).press('Tab'); }
+  await page.getByLabel('Seat 3 has the button').check(); // SB = seat 1 (me), BB = Alice, Bob first
+  await page.getByRole('button', { name: 'Start first hand' }).click();
+  await page.getByLabel('Your cards').fill('AsAh'); await page.getByLabel('Your cards').press('Enter');
+  await expect(page.locator('.live-act .to-act')).toContainText('Bob to act');
+  await page.locator('.live-act').getByRole('button', { name: 'Fold' }).click();
+  // hero (SB) first in with 10 bb: push/fold advice
+  await expect(page.locator('.live-act .to-act')).toContainText('Me (you) to act');
+  await expect(page.locator('.live-advice .best')).toContainText('Shove', { timeout: 20_000 });
+  await page.locator('.live-act').getByRole('button', { name: /^All-in/ }).click();
+  await page.locator('.live-act').getByRole('button', { name: 'Fold' }).click(); // Alice folds
+  await expect(page.locator('.live-done')).toContainText('Me wins');
+  // second hand: button moves to seat 1; postflop advice from the solver
+  await page.getByRole('button', { name: /Next hand/ }).click();
+  await page.getByLabel('Your cards').fill('KhKd'); await page.getByLabel('Your cards').press('Enter');
+  await expect(page.locator('.live-act .to-act')).toContainText('Me (you) to act'); // button acts first 3-handed
+  await page.locator('.live-act').getByRole('button', { name: '2.5x' }).click();
+  await page.locator('.live-act').getByRole('button', { name: 'Fold' }).click(); // Alice (SB)
+  await page.locator('.live-act').getByRole('button', { name: /^Call/ }).click(); // Bob (BB)
+  await page.getByLabel('Flop').fill('Ks9d5c'); await page.getByLabel('Flop').press('Enter');
+  await page.locator('.live-act').getByRole('button', { name: 'Check' }).click(); // Bob checks
+  await expect(page.locator('.live-advice .best')).not.toBeEmpty({ timeout: 60_000 });
+  await expect(page.locator('.live-advice')).toContainText('solver');
+  // stats: only Alice (consented) is tracked
+  await page.locator('summary', { hasText: 'Tracked players' }).click();
+  await expect(page.locator('.live-seats.stats')).toContainText('Alice');
+  await expect(page.locator('.live-seats.stats')).not.toContainText('Bob');
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('opengecko.live.v1')));
+  expect(saved.decisions.length).toBeGreaterThanOrEqual(2);
+  expect(JSON.stringify(saved.decisions)).not.toContain('Alice');
+  expect(saved.decisions[0].taken).toBe('All-in');
+});

@@ -7,6 +7,7 @@ import { preflopView } from './ui/preflop';
 import { solverView } from './ui/solverView';
 import { equityView } from './ui/equityView';
 import { trainerView } from './ui/trainer';
+import { liveView } from './ui/live';
 
 // The trainer is the main view; the rest are study tools.
 const tabs = [
@@ -14,6 +15,8 @@ const tabs = [
   { id: 'ranges', label: 'Ranges', make: preflopView, primary: false },
   { id: 'solver', label: 'Solver', make: solverView, primary: false },
   { id: 'equity', label: 'Equity', make: equityView, primary: false },
+  // research study: manual hand entry beside the ClubGG window (consenting private club only)
+  { id: 'live', label: 'Live', make: liveView, primary: false },
 ];
 
 const nav = document.getElementById('tabs')!;
