@@ -24,6 +24,11 @@ export interface SolverConfig {
   /** Add an all-in option when stack-to-pot after a bet would be below this (0 = off). */
   allInThreshold?: number;
   /**
+   * Deal only a seeded sample of turn cards (and river cards after each) instead of every card: a
+   * flop tree with every runout is too slow for live advice. Default: every card.
+   */
+  runouts?: { turns: number; rivers: number; seed?: number };
+  /**
    * Tournament context (issue #5): terminal payoffs become ICM prize equity instead of chips.
    * `stacks` are every player's chips behind at the start of this street (the two in the hand
    * included), `players` the indexes of [OOP, IP] in it. Values are reported in chip-equivalents
@@ -74,6 +79,8 @@ export interface ActionNode extends BaseNode {
 export interface ChanceNode extends BaseNode {
   t: T.Chance;
   cards: number[];
+  /** Weight of each child (see buildChance). */
+  f: number;
   children: Node[];
   board: number[];
   pot: number;
@@ -160,14 +167,24 @@ export class PostflopSolver {
   }
 
   private buildChance(board: number[], invested: [number, number], stack: number): ChanceNode {
-    const cards: number[] = [], children: Node[] = [];
-    for (let c = 0; c < 52; c++) {
-      if (board.includes(c)) continue;
-      const nb = [...board, c];
-      cards.push(c);
-      children.push(stack > 0 ? this.buildStreet(nb, invested, stack) : this.buildRunout(nb, invested));
-    }
-    return { t: T.Chance, cards, children, board, pot: invested[0] + invested[1], invested };
+    const unseen: number[] = [], children: Node[] = [];
+    for (let c = 0; c < 52; c++) if (!board.includes(c)) unseen.push(c);
+    // with N unseen cards and K dealt, each child weighs N / (K·(N − 4)): exactly 1/(N − 4) when every card
+    // is dealt, and in expectation for a sample (a hand pair blocks 4 of the N)
+    const cards = this.sampleRunout(board, unseen);
+    for (const c of cards) children.push(stack > 0 ? this.buildStreet([...board, c], invested, stack) : this.buildRunout([...board, c], invested));
+    return { t: T.Chance, cards, children, board, pot: invested[0] + invested[1], invested, f: unseen.length / (cards.length * (unseen.length - 4)) };
+  }
+
+  /** Every unseen card, or the seeded sample set by `runouts` (the same sample for the same board). */
+  private sampleRunout(board: number[], unseen: number[]): number[] {
+    const ro = this.cfg.runouts, want = ro ? (board.length === 3 ? ro.turns : ro.rivers) : unseen.length;
+    if (!(want < unseen.length)) return unseen;
+    let x = ((ro?.seed ?? 1) * 2654435761 + board.reduce((a, c) => a * 53 + c + 1, 7)) >>> 0;
+    const rnd = () => { x ^= x << 13; x >>>= 0; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x / 4294967296; };
+    const pool = unseen.slice();
+    for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+    return pool.slice(0, Math.max(1, want)).sort((a, b) => a - b);
   }
 
   private closeStreet(board: number[], invested: [number, number], stackLeft: number): Node {
@@ -411,7 +428,6 @@ export class PostflopSolver {
     return out;
   }
 
-  private chanceFactor(board: number[]) { return 1 / (52 - board.length - 4); }
 
   // ---------------------------------------------------------------- CFR
   private cfr(node: Node, p: number, reachOpp: Float32Array, df: { pos: number; neg: number; strat: number }): Float32Array {
@@ -429,7 +445,7 @@ export class PostflopSolver {
         this.terminalValues(node, p, reachOpp, out);
         return out;
       case T.Chance: {
-        const o = 1 - p, f = this.chanceFactor(node.board);
+        const o = 1 - p, f = node.f;
         const childReach = new Float32Array(reachOpp.length);
         for (let i = 0; i < node.cards.length; i++) {
           const c = node.cards[i];
@@ -505,7 +521,7 @@ export class PostflopSolver {
         this.terminalValues(node, p, reachOpp, out);
         return out;
       case T.Chance: {
-        const o = 1 - p, f = this.chanceFactor(node.board);
+        const o = 1 - p, f = node.f;
         const childReach = new Float32Array(reachOpp.length);
         for (let i = 0; i < node.cards.length; i++) {
           const c = node.cards[i];

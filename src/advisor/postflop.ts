@@ -22,7 +22,7 @@ export interface PostflopOptions {
   /** Bet sizes (% pot) and raise sizes on the current street; later streets use the first bet size only. */
   bets: string; raises: string; raiseCap: number;
   maxIter: number; targetPct: number;
-  /** 3-way flops: sampled turn and river cards. */
+  /** Flops (heads-up and 3-way): sampled turn and river cards; a full flop tree is far too slow live. */
   runouts: { turns: number; rivers: number };
 }
 export const POSTFLOP_DEFAULTS: PostflopOptions = { bets: '33,75', raises: '3x', raiseCap: 1, maxIter: 300, targetPct: 0.5, runouts: { turns: 5, rivers: 4 } };
@@ -104,11 +104,12 @@ export class PostflopAdvisor {
       const sizes = { flop: [later, later], turn: [later, later], river: [later, later] } as SolverConfig['sizes'];
       sizes[street as 'flop' | 'turn' | 'river'] = [sizesFor(seats[0]), sizesFor(seats[1])];
       const cfg: SolverConfig = { board: t.board, ranges: [ranges.get(seats[0])!, ranges.get(seats[1])!], startingPot: t.pot, effectiveStack: eff, sizes, raiseCap: this.opt.raiseCap, allInThreshold: 0.6,
+        ...(street === 'flop' ? { runouts: this.opt.runouts } : {}),
         ...(t.payouts.length ? { icm: { stacks: icmStacks, payouts: t.payouts, players: [t.seats.findIndex((s) => s.seat === seats[0]), t.seats.findIndex((s) => s.seat === seats[1])] as [number, number] } } : {}) };
       const s = new Solver(cfg);
       s.allocate();
       const r = s.solve(this.opt.maxIter, this.opt.targetPct);
-      notes.push(`Heads-up ${street} solve: ${r.iteration} iterations, exploitability ${r.exploitabilityPct.toFixed(2)}% of pot${cfg.icm ? ', ICM' : ''}.`);
+      notes.push(`Heads-up ${street} solve: ${r.iteration} iterations, exploitability ${r.exploitabilityPct.toFixed(2)}% of pot${cfg.icm ? ', ICM' : ''}${street === 'flop' ? `, ${this.opt.runouts.turns} × ${this.opt.runouts.rivers} sampled runouts` : ''}.`);
       const path = this.walkHU(s, streetActs, seats);
       const info = s.nodeInfo(path), node = info.node as TreeNode;
       if (node.player === undefined || seats[node.player] !== t.hero) return { source: 'none', actions: [], best: '', notes: [...notes, 'Not the hero\'s turn in the solved tree.'], exploit };

@@ -111,3 +111,23 @@ describe('solver', () => {
     expect(res.exploitabilityPct).toBeLessThan(0.5);
   }, 30_000);
 });
+
+describe('heads-up sampled runouts (live advisor)', () => {
+  it('dealing every card through `runouts` equals the full tree; samples are fixed and converge', async () => {
+    const { PostflopSolver, parseSizes } = await import('../../src/engine/solver');
+    const { parseCards } = await import('../../src/engine/cards');
+    const { parseRange } = await import('../../src/engine/range');
+    const one = { bet: parseSizes('50', false), raise: [] as never[] };
+    const base = { board: parseCards('Ks9d5c3h'), ranges: [parseRange('AK,KQ,99,A5s,QJs,T9s,87s'), parseRange('AA,KJ,K9s,TT,A9s,JTs,65s')], startingPot: 10, effectiveStack: 20,
+      sizes: { flop: [one, one], turn: [one, one], river: [one, one] }, raiseCap: 0, allInThreshold: 0.6 } as never;
+    const full = new PostflopSolver(base), all = new PostflopSolver({ ...(base as object), runouts: { turns: 52, rivers: 52 } } as never);
+    full.allocate(); all.allocate();
+    for (let i = 0; i < 10; i++) { full.step(); all.step(); }
+    expect(all.exploitability()).toBeCloseTo(full.exploitability(), 6);
+    const s = new PostflopSolver({ ...(base as object), runouts: { turns: 0, rivers: 8, seed: 3 } } as never);
+    s.allocate();
+    const chance = (s.walk([0, 0]).node as { t: number; cards?: number[] });
+    expect(chance.cards).toHaveLength(8);
+    expect(s.solve(200, 0.5).exploitabilityPct).toBeLessThan(0.5);
+  }, 60_000);
+});
